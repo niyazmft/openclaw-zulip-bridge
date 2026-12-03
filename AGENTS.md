@@ -30,7 +30,7 @@ npm run check:smoke        # Validates built dist/ artifacts with a loader that 
 npm run check:package      # Validates version sync, required fields, and npm pack integrity
 npm run check:clawscan     # ClawHub moderation-engine replica (vendored) — scans src/ + dist/ + dist-cjs/ + docs
 npm run check:gitleaks     # Secret detection (skips locally if gitleaks not installed; CI runs it)
-npm run check:audit        # npm audit --omit=dev (production dependency vulnerabilities)
+npm run check:audit        # npm audit --omit=dev --include=prod (production deps only; .npmrc sets include=dev, which defeats a bare --omit=dev)
 npm run check:compat       # Tier 1: loads the built plugin against real pinned OpenClaw hosts
 npm run check:inspector    # ClawHub Plugin Inspector (manifest schema + SDK compat) against declared hosts
 npm run check:tier2        # Tier 2: outbound behaviour tests against a local fake Zulip server

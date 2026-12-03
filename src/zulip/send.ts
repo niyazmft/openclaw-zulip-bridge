@@ -5,12 +5,7 @@ import { fileURLToPath } from "node:url";
 import { getZulipRuntime } from "../runtime.js";
 import { resolveZulipAccount } from "./accounts.js";
 import { resolveZulipDataDir } from "./data-dir.js";
-import { AuditLogger } from "./audit-logger.js";
-import {
-  collectKnownSecrets,
-  describeLeakedSecrets,
-  findLeakedSecrets,
-} from "./secret-guard.js";
+import { enforceNoSecretLeak } from "./outbound-guard.js";
 import {
   createZulipClient,
   isInternalHost,
@@ -349,27 +344,18 @@ export async function sendMessageZulip(
   // Outbound secret guard (see ./secret-guard.ts). The plugin is the last hop
   // before Zulip, so it refuses to transmit known host credentials even when an
   // agent was asked to paste them — an upload path allowlist cannot cover
-  // read-and-type exfiltration.
-  if (account.config.blockSecretLeaks !== false) {
-    const leaked = findLeakedSecrets(message, collectKnownSecrets(cfg));
-    if (leaked.length > 0) {
-      const summary = describeLeakedSecrets(leaked);
-      zulipLogger?.warn?.("zulip outbound blocked: message contained host credentials", {
-        accountId: account.accountId,
-        leaked: summary,
-      });
-      void new AuditLogger(resolveZulipDataDir(core), account.accountId).log({
-        ts: new Date().toISOString(),
-        event: "secret_leak_blocked",
-        accountId: account.accountId,
-        direction: "outbound",
-        leaked: summary,
-      });
-      throw new Error(
-        `Refusing to send: the message contains ${summary}. Remove it and rotate the credential.`,
-      );
-    }
-  }
+  // read-and-type exfiltration. Every send path calls the same enforcement
+  // (#334); this one is the reply dispatcher.
+  enforceNoSecretLeak({
+    text: message,
+    cfg,
+    accountId: account.accountId,
+    apiKey: account.apiKey,
+    enabled: account.config.blockSecretLeaks !== false,
+    source: "reply",
+    runtime: core,
+    logger: zulipLogger,
+  });
 
   let messageId = "unknown";
 

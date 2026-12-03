@@ -27,8 +27,10 @@
 import { editZulipMessage, type ZulipClient } from "./client.js";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/core";
 import { getZulipRuntime } from "../runtime.js";
-import { collectKnownSecrets, redactSecrets } from "./secret-guard.js";
+import { collectKnownSecrets, accountKnownSecrets, redactSecrets } from "./secret-guard.js";
+import { resolveZulipAccount } from "./accounts.js";
 import { sendMessageZulip } from "./send.js";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/channel-core";
 import fs from "node:fs/promises";
 
 export type TraceStepStatus = "running" | "done" | "failed" | "note";
@@ -793,7 +795,7 @@ export class ActivityTrace {
 /** Default write path: `send.ts` for the post, `client.ts` for the edits. */
 export function createZulipTraceIo(
   client: ZulipClient,
-  opts: { cfg?: unknown; log?: TraceLogger } = {},
+  opts: { cfg?: unknown; log?: TraceLogger; accountId?: string } = {},
 ): TraceIo {
   // Edits go straight through `editZulipMessage`, which — unlike
   // `sendMessageZulip` — has no secret guard. A tool error or command line in a
@@ -803,7 +805,24 @@ export function createZulipTraceIo(
     if (!content) return content;
     try {
       const cfg = opts.cfg ?? getZulipRuntime().config.current();
-      const { text, redacted } = redactSecrets(content, collectKnownSecrets(cfg));
+      // The resolved account key is passed as an extra so an env-only install —
+      // where the config tree holds no credential at all — still redacts the one
+      // credential it has (#336). Env credential-shaped values are collected by
+      // `collectKnownSecrets` itself.
+      let apiKey: string | undefined;
+      try {
+        apiKey = resolveZulipAccount({
+          cfg: (cfg ?? {}) as OpenClawConfig,
+          accountId: opts.accountId,
+        }).apiKey;
+      } catch {
+        // Best effort: config + env values still redact.
+      }
+      const secrets = collectKnownSecrets(
+        cfg,
+        accountKnownSecrets(opts.accountId, apiKey),
+      );
+      const { text, redacted } = redactSecrets(content, secrets);
       if (redacted > 0) {
         opts.log?.warn?.("zulip activity trace redacted credentials", { redacted });
       }
