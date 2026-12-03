@@ -245,7 +245,7 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
     const activityTraceConfig = resolveActivityTraceConfig(activityTraceInput);
     if (activityTraceConfig.enabled) {
       activityTraceManager = new ActivityTraceManager({
-        io: createZulipTraceIo(client, { cfg, log: logger ?? undefined }),
+        io: createZulipTraceIo(client, { cfg, log: logger ?? undefined, accountId: account.accountId }),
         config: activityTraceInput,
         // Remember in-flight traces so a run killed by a restart (deploy, OOM,
         // crash) does not leave its status line frozen at "Working" forever.

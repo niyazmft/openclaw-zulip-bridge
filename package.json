@@ -61,7 +61,18 @@
       "ZULIP_URL",
       "ZULIP_SITE",
       "ZULIP_REALM",
-      "ZULIP_ALLOW_INSECURE_HTTP"
+      "ZULIP_ALLOW_INSECURE_HTTP",
+      "OPENAI_API_KEY",
+      "ANTHROPIC_API_KEY",
+      "GEMINI_API_KEY",
+      "GOOGLE_API_KEY",
+      "GROQ_API_KEY",
+      "OPENROUTER_API_KEY",
+      "XAI_API_KEY",
+      "DEEPSEEK_API_KEY",
+      "GITHUB_TOKEN",
+      "GH_TOKEN",
+      "HONCHO_API_KEY"
     ]
   },
   "files": [
@@ -91,7 +102,7 @@
     "check:bootstrap": "node scripts/check-bootstrap.js",
     "check:clawscan": "node --experimental-strip-types --loader ./scripts/clawscan/loader.js scripts/clawscan/run.mjs",
     "check:gitleaks": "gitleaks git --pre-commit --redact 2>/dev/null || gitleaks detect --source . --redact 2>/dev/null || echo 'gitleaks not installed; skipping (CI runs it)'",
-    "check:audit": "npm audit --omit=dev",
+    "check:audit": "npm audit --omit=dev --include=prod",
     "check": "pnpm run check:bootstrap && pnpm run typecheck && pnpm run build && pnpm run check:smoke && pnpm run test && pnpm run check:package && pnpm run check:clawscan && pnpm run check:audit",
     "check:tier2": "node scripts/run-tier2-tests.js"
   },
