@@ -99,6 +99,17 @@ final reply (or nothing at all when a run produces no reply).
 - **Failure policy**: a failed post drops the trace; a failed edit is logged and dropped. Never a retry
   loop (cf. the #287 poll spin loop), never a user-visible error, never on the agent's critical path —
   the final edit is not awaited. A dead trace must not fail a dispatch or suppress a reply.
+- **A board must never outlive the edit window** (#344): Zulip refuses edits past
+  `message_content_edit_limit_seconds` (default 600 s), so a long run would leave `**Working** — …`
+  frozen forever — the one case where "no trace is left permanently in progress" did not hold, and it
+  is a *live-process* case, not only a restart case. A running board rotates at the **constant**
+  `TRACE_BOARD_TTL_MS = 420_000` (no knob, #333): the current render is posted to a fresh message, the
+  old board is edited to "Continued in the next status message.", and the persisted record points at
+  the new id. A **refused terminal edit** posts the final render once to a fresh message (never
+  retried — `lastContent` is set before the attempt); any other terminal-edit failure keeps the
+  log-and-drop path, so a transient error never posts a duplicate next to a still-editable board. Both
+  rotation and the repost go through `createZulipTraceIo`, so `redactSecrets` and `sendMessageZulip`
+  hardening are inherited.
 - **Knobs**: `activityTrace` (default `false`), `traceCoalesceMs` (400), `traceMaxRate` (2) — in the
   runtime schema, `config-ui-hints.ts`, and **both** manifest schemas + `uiHints`. With the flag off,
   behaviour is identical to a build without the feature.

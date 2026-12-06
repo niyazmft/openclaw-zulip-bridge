@@ -105,6 +105,21 @@ export const DEFAULT_TRACE_COALESCE_MS = 400;
 export const DEFAULT_TRACE_MAX_RATE = 2;
 /** Compact final block: the trace is a status board, not an archive of steps. */
 export const DEFAULT_TRACE_MAX_CONTENT = 3500;
+
+/**
+ * A board must not outlive Zulip's edit window (realm default 600s), or the
+ * final status can never be written and `**Working** — …` stays frozen forever
+ * (#344). Rotation happens at a **constant** 420s, below that window — no knob
+ * (#333 decision). The final edit still has the refusal-driven repost below.
+ */
+export const TRACE_BOARD_TTL_MS = 420_000;
+export const ROTATED_BOARD_NOTICE = "Continued in the next status message.";
+
+/** True when Zulip refused an edit because the message is past the edit window. */
+export function isEditWindowRefused(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /time limit for editing|edit limit/i.test(message);
+}
 const MAX_TRACE_STEPS = 20;
 const MAX_TRACE_TITLE = 140;
 const MAX_TRACE_LABEL = 120;
@@ -234,6 +249,8 @@ type TraceRecord = {  state: TraceState;
   /** True until the initial post settles — the post is a write too. */
   posting: boolean;
   timer?: TimerHandle;
+  /** Rotation timer: keeps the board inside Zulip's edit window (#344). */
+  rotationTimer?: TimerHandle;
   inFlight: boolean;
   dirty: boolean;
   dead: boolean;
@@ -458,6 +475,7 @@ export class ActivityTraceManager {
     );
 
     this.records.set(id, record);
+    this.scheduleRotation(record);
     this.pruneFinished();
     return new ActivityTrace(this, id);
   }
@@ -548,6 +566,10 @@ export class ActivityTraceManager {
     record.state.status = opts.status;
     record.state.summary = opts.summary;
     record.state.finishedAt = this.scheduler.now();
+    if (record.rotationTimer) {
+      this.scheduler.clearTimeout(record.rotationTimer);
+      record.rotationTimer = undefined;
+    }
     // Dropped from the persisted set (it is no longer "running").
     this.persistPending();
     this.markDirty(record);
@@ -575,6 +597,10 @@ export class ActivityTraceManager {
       if (record.timer) {
         this.scheduler.clearTimeout(record.timer);
         record.timer = undefined;
+      }
+      if (record.rotationTimer) {
+        this.scheduler.clearTimeout(record.rotationTimer);
+        record.rotationTimer = undefined;
       }
       record.dead = true;
       const waiters = record.settleWaiters.splice(0);
@@ -626,6 +652,10 @@ export class ActivityTraceManager {
       this.scheduler.clearTimeout(record.timer);
       record.timer = undefined;
     }
+    if (record.rotationTimer) {
+      this.scheduler.clearTimeout(record.rotationTimer);
+      record.rotationTimer = undefined;
+    }
     this.log?.warn?.("zulip activity trace dropped", {
       traceId: record.state.id,
       error: String(error),
@@ -660,6 +690,81 @@ export class ActivityTraceManager {
     // on `stop()`, so a shutdown never waits on a pending trace edit.
   }
 
+  /**
+   * Arms the next rotation. Called at start and after every rotation, so a long
+   * run keeps moving onto fresh boards; `finish`/`stop`/`drop` clear it.
+   */
+  private scheduleRotation(record: TraceRecord, delayMs = TRACE_BOARD_TTL_MS): void {
+    if (record.dead || record.state.status !== "running") return;
+    if (record.rotationTimer) {
+      this.scheduler.clearTimeout(record.rotationTimer);
+    }
+    record.rotationTimer = this.scheduler.setTimeout(() => {
+      record.rotationTimer = undefined;
+      void this.rotate(record);
+    }, delayMs);
+  }
+
+  /**
+   * Moves a running board onto a fresh message before the edit window closes.
+   *
+   * Posts the current render, then retires the old board with a pointer — so the
+   * topic reads as a continuation rather than a frozen "Working". Never races an
+   * in-flight edit (it defers), never retries a failed write.
+   */
+  private async rotate(record: TraceRecord): Promise<void> {
+    if (record.dead || record.state.status !== "running") return;
+    if (record.inFlight || record.timer) {
+      this.scheduleRotation(record, 1_000);
+      return;
+    }
+    try {
+      const oldId = await record.ready;
+      if (!oldId || record.dead || record.state.status !== "running") return;
+      const content = renderTraceContent(record.state);
+      const newId = await this.io.post(record.state.target, content);
+      if (!newId) throw new Error("trace rotation post returned no message id");
+      await this.io.edit(oldId, ROTATED_BOARD_NOTICE);
+      record.state.messageId = newId;
+      record.lastContent = content;
+      record.lastEditAt = this.scheduler.now();
+      this.persistPending();
+      this.log?.info?.("zulip activity trace rotated", {
+        traceId: record.state.id,
+        messageId: newId,
+      });
+    } catch (err) {
+      this.log?.warn?.("zulip activity trace rotation failed", {
+        traceId: record.state.id,
+        error: String(err),
+      });
+    } finally {
+      this.scheduleRotation(record);
+    }
+  }
+
+  /** Posts the terminal render to a fresh message after a refused final edit. */
+  private async postFinal(record: TraceRecord, content: string): Promise<void> {
+    // Set first: a failed post must not be retried in a loop.
+    record.lastContent = content;
+    try {
+      const newId = await this.io.post(record.state.target, content);
+      if (!newId) throw new Error("trace post-final returned no message id");
+      record.state.messageId = newId;
+      record.lastEditAt = this.scheduler.now();
+      this.persistPending();
+      this.log?.info?.("zulip activity trace posted final board after refused edit", {
+        traceId: record.state.id,
+        messageId: newId,
+      });
+    } catch (err) {
+      this.log?.warn?.("zulip activity trace post-final failed", {
+        traceId: record.state.id,
+        error: String(err),
+      });
+    }
+  }
+
   private async flush(record: TraceRecord): Promise<void> {
     if (record.dead) {
       this.resolveSettle(record);
@@ -682,15 +787,23 @@ export class ActivityTraceManager {
       if (content === record.lastContent) {
         return;
       }
-      await this.io.edit(messageId, content);
-      record.lastContent = content;
-      record.lastEditAt = this.scheduler.now();
-    } catch (err) {
-      // Log-and-drop: no retry, no user-visible error, no blocked agent work.
-      this.log?.warn?.("zulip activity trace edit failed", {
-        traceId: record.state.id,
-        error: String(err),
-      });
+      try {
+        await this.io.edit(messageId, content);
+        record.lastContent = content;
+        record.lastEditAt = this.scheduler.now();
+      } catch (err) {
+        if (record.state.status !== "running" && isEditWindowRefused(err)) {
+          // The terminal edit can never land on this board (past the realm's
+          // edit window). Post the final block instead — once, never retried.
+          await this.postFinal(record, content);
+        } else {
+          // Log-and-drop: no retry, no user-visible error, no blocked agent work.
+          this.log?.warn?.("zulip activity trace edit failed", {
+            traceId: record.state.id,
+            error: String(err),
+          });
+        }
+      }
     } finally {
       record.inFlight = false;
       if (record.dead) {
