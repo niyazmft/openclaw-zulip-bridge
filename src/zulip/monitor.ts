@@ -477,7 +477,11 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
             userId: message._reactionUserId ?? "",
           })
         : `${account.accountId}:${messageId}`;
-      if (await dedupeStore.check(dedupeKey)) {
+      // Recovery claims the key (so the live poll loop cannot deliver it again)
+      // but proceeds even when it was already recorded before the crash —
+      // otherwise every recovered turn would be dropped as a duplicate (#347).
+      const isRecovery = (message as any)._recoveryBypassDedupe === true;
+      if ((await dedupeStore.check(dedupeKey)) && !isRecovery) {
         logger?.info?.("zulip inbound dedupe hit", {
           accountId: account.accountId,
           messageId,

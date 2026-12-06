@@ -16,6 +16,14 @@ interface MessageWithReactions extends ZulipMessage {
 }
 
 /**
+ * How many interrupted turns one recovery pass may start.
+ *
+ * A crash window with many stale 👀 reactions would otherwise start that many
+ * concurrent agent runs at once, on a host that just came back up (#347).
+ */
+export const RECOVERY_MAX_DISPATCH = 5;
+
+/**
  * Recovers interrupted messages after a gateway restart.
  *
  * When the gateway restarts mid-flight, messages that were being processed
@@ -53,10 +61,17 @@ export async function recoverInterruptedMessages(params: {
 
   let recovered = 0;
 
-  try {
-    // Fetch recent messages from all DMs involving the bot.
-    // We use the Zulip API directly with a narrow for private messages.
-    const narrow = JSON.stringify([{ operator: "is", operand: "private" }]);
+  /**
+   * Scans one narrow and re-dispatches what looks interrupted.
+   *
+   * `_recoveryBypassDedupe` is set on every dispatched message: the inbound
+   * dedupe key (`accountId:messageId`) was almost certainly recorded when the
+   * message first arrived, before the crash, so the normal duplicate gate would
+   * drop the recovery. The key is still claimed (recorded) before dispatch, so
+   * the live poll loop cannot hand the same message over a second time.
+   */
+  const recoverFromNarrow = async (operand: "private" | "mentioned"): Promise<void> => {
+    const narrow = JSON.stringify([{ operator: "is", operand }]);
     const qs = new URLSearchParams({
       anchor: "newest",
       num_before: "50",
@@ -71,13 +86,14 @@ export async function recoverInterruptedMessages(params: {
     }>(`/messages?${qs.toString()}`);
 
     if (payload.result !== "success" || !payload.messages) {
-      logger?.info?.("zulip recovery: no messages to scan", { accountId });
-      return 0;
+      logger?.info?.("zulip recovery: no messages to scan", { accountId, operand });
+      return;
     }
 
     const messages = payload.messages;
     logger?.info?.("zulip recovery: scanning messages for stale reactions", {
       accountId,
+      operand,
       messageCount: messages.length,
     });
 
@@ -87,13 +103,21 @@ export async function recoverInterruptedMessages(params: {
       const senderEmail = msg.sender_email || "";
       const senderId = String(msg.sender_id ?? "");
       if (senderEmail === botEmail || senderId === botUserId) {
-        // This is a message FROM the bot (a response).
-        // The parent message (the one before it) was responded to.
         respondedIds.add(String(msg.id));
       }
     }
 
     for (const msg of messages) {
+      if (recovered >= RECOVERY_MAX_DISPATCH) {
+        logger?.info?.("zulip recovery: dispatch cap reached", {
+          accountId,
+          cap: RECOVERY_MAX_DISPATCH,
+          skipped: messages.length - messages.indexOf(msg),
+          operand,
+        });
+        return;
+      }
+
       const messageId = String(msg.id ?? "");
       if (!messageId) continue;
 
@@ -136,14 +160,18 @@ export async function recoverInterruptedMessages(params: {
       logger?.info?.("zulip recovery: re-dispatching interrupted message", {
         accountId,
         messageId,
+        operand,
         senderEmail: maskPII(senderEmail),
+        streamId: msg.stream_id ? String(msg.stream_id) : undefined,
+        topic: msg.subject ? maskPII(String(msg.subject)) : undefined,
       });
 
-      // creates a new session instead of reusing the dead one from the
-      // previous gateway instance. The pattern matches what the host uses
-      // for Zulip DM sessions: agent:{agentId}:zulip:direct:{email}
+      // A fresh session key avoids reusing the dead one from the previous
+      // gateway instance. The pattern matches the host's Zulip DM sessions:
+      // agent:{agentId}:zulip:direct:{email}
       const recoveryKey = `agent:main:zulip:direct:${senderEmail}:recovery:${Date.now()}`;
       (msg as any)._recoverySessionKey = recoveryKey;
+      (msg as any)._recoveryBypassDedupe = true;
 
       logger?.info?.("zulip recovery: using fresh session key", {
         accountId,
@@ -154,6 +182,23 @@ export async function recoverInterruptedMessages(params: {
       // Re-dispatch the message with a fresh session.
       await handleMessage(msg);
       recovered++;
+    }
+  };
+
+  try {
+    // DMs first, then addressed stream traffic (#347): a mention that arrived
+    // during a restart must be answered too, and the scan preserves its
+    // stream/topic because the message object already carries both.
+    for (const operand of ["private", "mentioned"] as const) {
+      try {
+        await recoverFromNarrow(operand);
+      } catch (err) {
+        logger?.error?.("zulip recovery: pass failed", {
+          accountId,
+          operand,
+          error: String(err),
+        });
+      }
     }
 
     logger?.info?.("zulip recovery: complete", {
