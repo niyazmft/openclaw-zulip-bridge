@@ -18,3 +18,19 @@ test("monitor regression: the event queue is not deleted on shutdown", async () 
   assert.equal(source.includes("deleteZulipQueue(client, queue.queueId)"), false);
   assert.equal(source.includes("deleteZulipQueue,"), false);
 });
+
+test("monitor regression: reaction triggers go through the rate-limited gate", async () => {
+  // #337: the reaction path called `handleMessage` directly, bypassing the
+  // per-sender limiter while comments claimed otherwise.
+  const source = await fs.readFile(monitorPath, "utf8");
+  assert.match(source, /processMessage\(\s*buildReactionTriggerMessage/, "reaction triggers must dispatch via processMessage");
+  assert.equal(/await handleMessage\(\s*buildReactionTriggerMessage/.test(source), false);
+  assert.match(source, /createSenderRateLimiter\(/, "one shared limiter");
+});
+
+test("monitor regression: the pairing store never widens stream access", async () => {
+  // #335: the store used to be unioned into effectiveGroupAllowFrom as well.
+  const source = await fs.readFile(monitorPath, "utf8");
+  assert.match(source, /resolveEffectiveAllowlists\(/);
+  assert.equal(/effectiveGroupAllowFrom = Array\.from\(new Set\(\[\.\.\.configGroupAllowFromFallback, \.\.\.storeAllowFrom\]\)\)/.test(source), false);
+});

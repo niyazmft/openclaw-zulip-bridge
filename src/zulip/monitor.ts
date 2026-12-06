@@ -38,7 +38,8 @@ import { ZulipDedupeStore } from "./dedupe-store.js";
 import { readAllowFromStore } from "./allowlist-store.js";
 import { startSessionArchiveRepair } from "./session-archive-repair.js";
 import { sendMessageZulip } from "./send.js";
-import { decidePolicy } from "./policy.js";
+import { decidePolicy, resolveEffectiveAllowlists } from "./policy.js";
+import { createSenderRateLimiter } from "./rate-limit.js";
 import { ZulipQueueManager } from "./queue-manager.js";
 import { extractZulipUploadUrls, normalizeZulipEmojiName } from "./uploads.js";
 import {
@@ -519,8 +520,16 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
 
       if (!senderAllowedForCommands || !groupAllowedForCommands) {
         const storeAllowFrom = await refreshStoreAllowFrom();
-        effectiveAllowFrom = Array.from(new Set([...configAllowFrom, ...storeAllowFrom]));
-        effectiveGroupAllowFrom = Array.from(new Set([...configGroupAllowFromFallback, ...storeAllowFrom]));
+        // A pairing approval is a DM-scoped grant: it must never widen stream
+        // access (#335). The configured stream list (or its DM fallback) is used
+        // as-is; only the DM list takes the store union.
+        const merged = resolveEffectiveAllowlists({
+          configAllowFrom,
+          configGroupAllowFrom: configGroupAllowFromFallback,
+          storeAllowFrom,
+        });
+        effectiveAllowFrom = merged.allowFrom;
+        effectiveGroupAllowFrom = merged.groupAllowFrom;
 
         if (!senderAllowedForCommands) {
           senderAllowedForCommands = isSenderAllowed({
@@ -1267,38 +1276,28 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
       pollBackoffMs = 0;
     };
 
+    // One limiter for every inbound turn (plain message or reaction trigger),
+    // upstream of `sessionDispatchQueue` so a queued message is not counted
+    // twice (#337).
+    const senderRateLimiter = createSenderRateLimiter({
+      maxRate: account.maxMessagesPerMinute ?? 60,
+    });
+
     const processMessage = async (message: ZulipMessage): Promise<void> => {
-      // Rate limiting: check per-sender message rate
-      const maxRate = account.maxMessagesPerMinute ?? 60;
-      if (maxRate > 0) {
-        const senderId = message.sender_email || String(message.sender_id ?? "");
-        if (senderId) {
-          const now = Date.now();
-          const windowMs = 60_000;
-          const senderCounts = messageCounts;
-          const senderKey = `rate:${senderId}`;
-          const lastReset = lastMessageTimes.get(senderKey) ?? 0;
-          if (now - lastReset > windowMs) {
-            senderCounts.set(senderKey, 1);
-            lastMessageTimes.set(senderKey, now);
-          } else {
-            const count = (senderCounts.get(senderKey) ?? 0) + 1;
-            senderCounts.set(senderKey, count);
-            if (count > maxRate) {
-              logger?.warn?.("zulip rate limit exceeded", {
-                accountId: account.accountId,
-                senderId: maskPII(senderId),
-                limit: maxRate,
-                count,
-              });
-              void auditLogger.logRateLimitExceeded(account.accountId, {
-                senderId: maskPII(senderId),
-                limit: maxRate,
-              });
-              return;
-            }
-          }
-        }
+      const senderId = message.sender_email || String(message.sender_id ?? "");
+      const verdict = senderRateLimiter.check(senderId);
+      if (!verdict.allowed) {
+        logger?.warn?.("zulip rate limit exceeded", {
+          accountId: account.accountId,
+          senderId: maskPII(senderId),
+          limit: verdict.limit,
+          count: verdict.count,
+        });
+        void auditLogger.logRateLimitExceeded(account.accountId, {
+          senderId: maskPII(senderId),
+          limit: verdict.limit,
+        });
+        return;
       }
 
       try {
@@ -1407,9 +1406,11 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
           sender: maskPII(resolved.userEmail),
         });
 
-        // Dispatched through the normal message path: policy, allowlists and
-        // the per-sender rate limit all apply to `resolved.userEmail`.
-        await handleMessage(
+        // Dispatched through `processMessage`, the same gate as a plain
+        // message: policy, allowlists and the per-sender rate limit (which the
+        // synthetic message consumes under the reacting human's identity).
+        // Calling `handleMessage` directly here bypassed the limiter (#337).
+        await processMessage(
           buildReactionTriggerMessage({ target, matched: resolved, streamName, topic }),
         );
       } catch (err) {
