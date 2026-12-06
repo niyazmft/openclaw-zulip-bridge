@@ -151,7 +151,7 @@ export async function dispatchZulipReply(params: {
   fallbackReader?: typeof readLatestAssistantTexts;
   /** Test seam: override the channel sender so tests never touch the network. */
   sendText?: typeof sendMessageZulip;
-}): Promise<unknown> {
+}): Promise<{ dispatchError: unknown; deliveredAny: boolean; cancelled: boolean }> {
   const {
     core,
     cfg,
@@ -446,6 +446,7 @@ export async function dispatchZulipReply(params: {
     });
 
   let dispatchError: unknown;
+  let cancelled = false;
   const dispatchStartTime = new Date().toISOString();
   const dispatchStartMs = Date.now();
 
@@ -605,7 +606,7 @@ export async function dispatchZulipReply(params: {
     // said. Emit it *outside* the trace guard: the audit log is the durable surface on
     // hosts where plugin logs are swallowed, and it must not depend on `activityTrace`
     // being enabled (default off), or the two states stay indistinguishable (#326).
-    const cancelled = abortSignal?.aborted === true || isAbortError(dispatchError);
+    cancelled = abortSignal?.aborted === true || isAbortError(dispatchError);
     const elapsedMs = Date.now() - dispatchStartMs;
     if (!cancelled && !dispatchError && !deliveredAny) {
       onDeliverEmpty?.({ elapsedMs, isCommandTurn: isCommandTurn === true });
@@ -645,5 +646,7 @@ export async function dispatchZulipReply(params: {
     markDispatchIdle();
   }
 
-  return dispatchError;
+  // The caller needs the outcome, not just the error: a run that delivered
+  // nothing is otherwise indistinguishable from being ignored in the room (#345).
+  return { dispatchError, deliveredAny, cancelled };
 }

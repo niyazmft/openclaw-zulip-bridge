@@ -34,3 +34,13 @@ test("monitor regression: the pairing store never widens stream access", async (
   assert.match(source, /resolveEffectiveAllowlists\(/);
   assert.equal(/effectiveGroupAllowFrom = Array\.from\(new Set\(\[\.\.\.configGroupAllowFromFallback, \.\.\.storeAllowFrom\]\)\)/.test(source), false);
 });
+
+test("monitor regression: a silent run marks ⚠️ and says so (#345)", async () => {
+  // A green ✅ with nothing in the room reads as "ignored". The audit line
+  // (`deliver_empty`) is durable but invisible, so the room gets a counterpart.
+  const source = await fs.readFile(monitorPath, "utf8");
+  assert.match(source, /const silentRun =/);
+  assert.match(source, /No reply was produced for this request/);
+  assert.match(source, /if \(dispatchError \|\| silentRun\)/);
+  assert.match(source, /dispatchOutcome\?\.deliveredAny/);
+});
