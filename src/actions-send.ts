@@ -7,7 +7,7 @@ import { sendZulipStreamMessage, sendZulipPrivateMessage, uploadZulipFile } from
 import type { ZulipClient } from "./zulip/client.js";
 import { maskPII } from "./zulip/monitor-helpers.js";
 import { getZulipRuntime } from "./runtime.js";
-import { auditOutboundSend } from "./zulip/outbound-audit.js";
+import { auditMediaUploadBlocked, auditOutboundSend } from "./zulip/outbound-audit.js";
 import { guardChannelActionSend } from "./zulip/outbound-guard.js";
 
 function isHttpUrl(value: string): boolean {
@@ -56,6 +56,7 @@ export function collectSendAttachmentSources(params: Record<string, unknown>): s
 export async function resolveAttachmentUrls(
   client: ZulipClient,
   sources: string[],
+  opts: { accountId?: string; onRefused?: (source: string, error: Error) => void } = {},
 ): Promise<string[]> {
   const logger = zulipLogger();
   const urls: string[] = [];
@@ -71,10 +72,20 @@ export async function resolveAttachmentUrls(
       const { url } = await uploadZulipFile(client, localPath);
       urls.push(url);
     } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
       logger?.info?.("zulip outbound security warning: rejected attachment path", {
         mediaUrl: maskPII(source),
         error: String(err),
       });
+      // A refusal is the event the denylist exists for; without this it looked
+      // identical to a message that never had an attachment (#340).
+      auditMediaUploadBlocked({
+        accountId: opts.accountId,
+        path: source,
+        reason: (error as { reason?: string }).reason ?? "refused",
+        source: "channel-action",
+      });
+      opts.onRefused?.(source, error);
     }
   }
   return urls;
@@ -99,11 +110,18 @@ export async function handleSendAction(
   // Attachments (#268): resolve media sources through the sandboxed upload
   // path and append the resulting links to the outgoing message.
   const attachmentSources = collectSendAttachmentSources(params);
-  const attachmentUrls = await resolveAttachmentUrls(client, attachmentSources);
-  const fullContent =
-    attachmentUrls.length > 0
-      ? [content, ...attachmentUrls].filter(Boolean).join("\n\n")
-      : content;
+  const refused: string[] = [];
+  const attachmentUrls = await resolveAttachmentUrls(client, attachmentSources, {
+    accountId,
+    onRefused: (source) => refused.push(source),
+  });
+  // Report a refusal instead of silently degrading to "delivered without the
+  // attachment" (#339/#340). The note names no path — only the count.
+  const refusalNote =
+    refused.length > 0
+      ? `_(${refused.length} attachment(s) refused by the upload security check)_`
+      : "";
+  const fullContent = [content, ...attachmentUrls, refusalNote].filter(Boolean).join("\n\n");
 
   // The agent's `message` tool and the CLI reach Zulip through this action, not
   // through `outbound.sendText`, so this is where their sends have to be audited

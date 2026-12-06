@@ -1,3 +1,4 @@
+import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { uploadZulipFile, type ZulipClient } from "./client.js";
@@ -37,6 +38,43 @@ export function createBotWorkspace(
     return resolved;
   }
 
+  /**
+   * Writes a file without following a symlink in the final component.
+   *
+   * `resolveSafePath` is a lexical prefix check, so a symlink planted inside the
+   * workspace would still be followed by a plain `writeFile` and the bytes would
+   * land wherever it points (#342). `O_NOFOLLOW` closes that atomically, and
+   * `0o600` keeps staged uploads owner-only (#343).
+   */
+  async function writeFileNoFollow(
+    filePath: string,
+    content: string | Uint8Array,
+    encoding?: BufferEncoding,
+  ): Promise<void> {
+    let handle;
+    try {
+      handle = await fs.open(
+        filePath,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW,
+        0o600,
+      );
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ELOOP") {
+        throw new Error(`Symlinks are not allowed in the workspace: ${path.basename(filePath)}`);
+      }
+      throw err;
+    }
+    try {
+      if (typeof content === "string") {
+        await handle.writeFile(content, encoding ?? "utf8");
+      } else {
+        await handle.writeFile(content);
+      }
+    } finally {
+      await handle.close().catch(() => undefined);
+    }
+  }
+
   async function pruneOldFiles(): Promise<void> {
     try {
       const entries = await fs.readdir(workspaceDir, { withFileTypes: true });
@@ -67,7 +105,7 @@ export function createBotWorkspace(
       await ensureDir();
       await pruneOldFiles();
       const filePath = resolveSafePath(filename);
-      await fs.writeFile(filePath, content, "utf8");
+      await writeFileNoFollow(filePath, content, "utf8");
       return filePath;
     },
 
@@ -79,7 +117,7 @@ export function createBotWorkspace(
       await ensureDir();
       await pruneOldFiles();
       const filePath = resolveSafePath(filename);
-      await fs.writeFile(filePath, content);
+      await writeFileNoFollow(filePath, content);
       return filePath;
     },
 

@@ -1,11 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { readStringParam, jsonResult } from "./actions-utils.js";
-import { uploadZulipFile, type ZulipClient } from "./zulip/client.js";
+import { isInternalHost, uploadZulipFile, type ZulipClient } from "./zulip/client.js";
 import { createBotWorkspace } from "./zulip/workspace.js";
 import { resolveZulipDataDir } from "./zulip/data-dir.js";
 import { sendMessageZulip } from "./zulip/send.js";
-import { auditOutboundSend } from "./zulip/outbound-audit.js";
+import { auditMediaUploadBlocked, auditOutboundSend } from "./zulip/outbound-audit.js";
 import { guardChannelActionSend } from "./zulip/outbound-guard.js";
 import { getZulipRuntime } from "./runtime.js";
 
@@ -14,12 +14,23 @@ import { getZulipRuntime } from "./runtime.js";
  *
  * The host hydrates attachment params before dispatch: a `media` path/URL is
  * resolved into `params.buffer` (base64) under the configured media policy,
- * with `filename`/`contentType` inferred. This handler:
+ * with `filename`/`contentType` inferred.
  *
- * 1. Stages the decoded bytes in the sandboxed bot workspace
- *    (`dataDir/workspace/`, path-traversal rejected, TTL-pruned).
- * 2. Uploads via `uploadZulipFile` (path allowlist: tmpdir + dataDir only).
- * 3. Sends the Zulip-hosted URL to the target with the caption, using the
+ * **Source validation (#339).** The buffer is host-resolved, so validating the
+ * workspace file the plugin stages from it would only ever prove that the plugin
+ * can read its own temp file — the path the agent named would never be checked.
+ * When `media` is a local path the plugin therefore validates and uploads **that
+ * path** (allowlist + denylist + atomic symlink refusal) and ignores the buffer.
+ * A remote URL is validated as far as the plugin can see it (Zulip-hosted URLs
+ * skip the upload; internal hosts are refused) and otherwise falls back to the
+ * host-fetched buffer, which the host's media policy governs.
+ *
+ * Flow:
+ * 1. A local `media` path is uploaded directly; only a buffer-only call is
+ *    staged in the sandboxed bot workspace (`dataDir/workspace/`, traversal
+ *    rejected, TTL-pruned, `0600`).
+ * 2. Every refusal is audited as `media_upload_blocked` (#340).
+ * 3. The Zulip-hosted URL is sent to the target with the caption, using the
  *    normal send path (Zulip-hosted URLs skip re-download).
  */
 export async function handleUploadFileAction(
@@ -30,7 +41,13 @@ export async function handleUploadFileAction(
 ): Promise<unknown> {
   const to = readStringParam(params, "to", { required: true });
   const bufferB64 = readStringParam(params, "buffer");
-  if (!bufferB64 || !bufferB64.trim()) {
+  const mediaSource = (
+    readStringParam(params, "media") ??
+    readStringParam(params, "mediaUrl") ??
+    ""
+  ).trim();
+
+  if (!mediaSource && (!bufferB64 || !bufferB64.trim())) {
     throw new Error(
       "upload-file requires a file source. Pass `media` (path or URL) and the host resolves it to `buffer`.",
     );
@@ -52,19 +69,56 @@ export async function handleUploadFileAction(
   // before staging bytes: a refused send must not leave an orphan upload.
   guardChannelActionSend({ text: caption, accountId, cfg, source: "upload-caption" });
 
-  const dataDir = resolveZulipDataDir(getZulipRuntime());
+  const refuse = (source: string, error: unknown, fallbackReason = "refused"): Error => {
+    const reason = (error as { reason?: string })?.reason ?? fallbackReason;
+    auditMediaUploadBlocked({ accountId, path: source, reason, source: "upload-file" });
+    return error instanceof Error ? error : new Error(String(error));
+  };
 
-  const buffer = Buffer.from(bufferB64, "base64");
-  const workspace = createBotWorkspace(dataDir);
-  const stagedPath = await workspace.saveBytes(filename, buffer);
+  let url: string | undefined;
 
-  let url: string;
-  try {
-    const uploaded = await uploadZulipFile(client, stagedPath);
-    url = uploaded.url;
-  } finally {
-    // Best-effort cleanup; the workspace TTL-prunes anyway.
-    await fs.unlink(stagedPath).catch(() => undefined);
+  if (mediaSource && !isHttpUrl(mediaSource)) {
+    // #339: check the path the agent named, not the host's hydrated buffer.
+    try {
+      url = (await uploadZulipFile(client, mediaSource)).url;
+    } catch (err) {
+      throw refuse(mediaSource, err);
+    }
+  } else if (mediaSource) {
+    if (isZulipHostedUrl(mediaSource, client.baseUrl)) {
+      // Already on this realm: no upload, no download.
+      url = mediaSource;
+    } else if (isInternalHost(mediaSource)) {
+      throw refuse(
+        mediaSource,
+        new Error(
+          "Refusing to upload a remote URL that resolves to an internal host",
+        ),
+        "unauthorized-path",
+      );
+    }
+    // Otherwise: remote media the host already fetched under its media policy.
+    // Fall through to the buffer when the host supplied one.
+  }
+
+  if (!url) {
+    if (!bufferB64 || !bufferB64.trim()) {
+      throw new Error(
+        "upload-file could not use `media` (not a local path and not hosted by this realm) and no `buffer` was supplied.",
+      );
+    }
+    const dataDir = resolveZulipDataDir(getZulipRuntime());
+    const buffer = Buffer.from(bufferB64, "base64");
+    const workspace = createBotWorkspace(dataDir);
+    const stagedPath = await workspace.saveBytes(filename, buffer);
+    try {
+      url = (await uploadZulipFile(client, stagedPath)).url;
+    } catch (err) {
+      throw refuse(stagedPath, err);
+    } finally {
+      // Best-effort cleanup; the workspace TTL-prunes anyway.
+      await fs.unlink(stagedPath).catch(() => undefined);
+    }
   }
 
   const sendResult = await sendMessageZulip(to, caption, { mediaUrl: url });
@@ -84,4 +138,17 @@ export async function handleUploadFileAction(
     messageId: sendResult.messageId,
     url,
   });
+}
+
+function isHttpUrl(value: string): boolean {
+  return /^https?:\/\//i.test(value);
+}
+
+/** True when the URL is served by this Zulip realm (so it needs no upload). */
+function isZulipHostedUrl(source: string, baseUrl: string): boolean {
+  try {
+    return new URL(source).origin === new URL(baseUrl).origin;
+  } catch {
+    return false;
+  }
 }

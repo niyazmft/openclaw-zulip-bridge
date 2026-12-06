@@ -56,3 +56,32 @@ describe("Zulip Upload Path Traversal", () => {
     }
   });
 });
+
+// ── #341: a redirect is refused, not followed ──────────────────────────────
+describe("Zulip upload download redirects", () => {
+  test("downloadZulipUpload refuses a 3xx instead of following it", async () => {
+    const mockUrl = "https://zulip.example.com/user_uploads/1/abc/test.png";
+    const mockBaseUrl = "https://zulip.example.com";
+    const originalFetch = global.fetch;
+    const seen: Array<{ redirect?: string; hasSignal: boolean }> = [];
+    // @ts-ignore
+    global.fetch = async (_url: any, init: any) => {
+      seen.push({ redirect: init?.redirect, hasSignal: Boolean(init?.signal) });
+      return new Response(null, {
+        status: 302,
+        headers: { location: "http://169.254.169.254/latest/meta-data/" },
+      });
+    };
+    try {
+      await assert.rejects(
+        downloadZulipUpload(mockUrl, mockBaseUrl, "auth", 1024),
+        /redirects are not followed/,
+      );
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0].redirect, "manual", "the redirect must not be auto-followed");
+      assert.equal(seen[0].hasSignal, true, "the request must carry a timeout signal");
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+});

@@ -17,6 +17,7 @@ import {
 } from "./client.js";
 import { maskPII } from "./monitor-helpers.js";
 import { renderZulipRefs } from "./refs.js";
+import { auditMediaUploadBlocked } from "./outbound-audit.js";
 
 export type ZulipSendOpts = {
   apiKey?: string;
@@ -309,6 +310,14 @@ export async function sendMessageZulip(
           accountId: account.accountId,
           mediaUrl: maskPII(rawMediaUrl),
           error: String(err),
+        });
+        // A refused attachment is a security event, not a cosmetic log line:
+        // record it durably with a masked name and the refusal reason (#340).
+        auditMediaUploadBlocked({
+          accountId: account.accountId,
+          path: rawMediaUrl,
+          reason: (err as { reason?: string })?.reason ?? "refused",
+          source: "reply",
         });
         mediaUrl = undefined;
       }
