@@ -37,7 +37,7 @@ export type ZulipSendResult = {
 
 type ZulipTarget =
   | { kind: "stream"; stream: string; topic?: string }
-  | { kind: "user"; email: string };
+  | { kind: "user"; emails: string[] };
 
 const DEFAULT_TOPIC = "general";
 
@@ -145,26 +145,32 @@ function parseZulipTarget(raw: string): ZulipTarget {
     const [stream, topic] = rest.split(/[:#/]/);
     return { kind: "stream", stream: stream.trim(), topic: topic?.trim() };
   }
+  const parseUserList = (raw: string): string[] =>
+    raw
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+
   if (lower.startsWith("user:") || lower.startsWith("dm:")) {
-    const email = trimmed.slice(trimmed.indexOf(":") + 1).trim();
-    if (!email) {
+    const emails = parseUserList(trimmed.slice(trimmed.indexOf(":") + 1));
+    if (emails.length === 0) {
       throw new Error("Email is required for Zulip direct messages");
     }
-    return { kind: "user", email };
+    return { kind: "user", emails };
   }
   if (lower.startsWith("zulip:")) {
-    const email = trimmed.slice("zulip:".length).trim();
-    if (!email) {
+    const emails = parseUserList(trimmed.slice("zulip:".length));
+    if (emails.length === 0) {
       throw new Error("Email is required for Zulip direct messages");
     }
-    return { kind: "user", email };
+    return { kind: "user", emails };
   }
   if (trimmed.startsWith("@")) {
-    const email = trimmed.slice(1).trim();
-    if (!email) {
+    const emails = parseUserList(trimmed.slice(1));
+    if (emails.length === 0) {
       throw new Error("Email is required for Zulip direct messages");
     }
-    return { kind: "user", email };
+    return { kind: "user", emails };
   }
   if (trimmed.startsWith("#")) {
     const rest = trimmed.slice(1).trim();
@@ -175,7 +181,7 @@ function parseZulipTarget(raw: string): ZulipTarget {
     return { kind: "stream", stream: stream.trim(), topic: topic?.trim() };
   }
   if (trimmed.includes("@")) {
-    return { kind: "user", email: trimmed };
+    return { kind: "user", emails: [trimmed] };
   }
   return { kind: "stream", stream: trimmed };
 }
@@ -371,12 +377,12 @@ export async function sendMessageZulip(
   if (target.kind === "user") {
     zulipLogger?.info?.("zulip api send private", {
       accountId: account.accountId,
-      to: maskPII(target.email),
+      to: maskPII(target.emails.join(",")),
       contentLen: message.length,
     });
     try {
       const response = await sendZulipPrivateMessage(client, {
-        to: target.email,
+        to: target.emails,
         content: message,
       });
       messageId = response.id ? String(response.id) : "unknown";
@@ -437,6 +443,6 @@ export async function sendMessageZulip(
 
   return {
     messageId,
-    channelId: target.kind === "stream" ? target.stream : target.email,
+    channelId: target.kind === "stream" ? target.stream : target.emails.join(","),
   };
 }

@@ -32,7 +32,7 @@ export type StreamTarget = {
 
 export type SendTarget =
   | { kind: "stream"; stream: string; topic: string }
-  | { kind: "user"; email: string };
+  | { kind: "user"; emails: string[] };
 
 export function resolveZulipClient(cfg: OpenClawConfig, accountId?: string | null) {
   const account = resolveZulipAccount({ cfg, accountId });
@@ -146,12 +146,16 @@ export function parseSendTarget(raw: string): SendTarget {
   }
 
   if (lower.startsWith("user:")) {
-    const email = trimmed.slice("user:".length).trim();
-    if (!email) {
+    const emails = trimmed
+      .slice("user:".length)
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (emails.length === 0) {
       throw new Error("Email is required for Zulip direct messages.");
     }
-    assertStringLength(email, "email", MAX_STRING_LENGTH);
-    return { kind: "user", email };
+    for (const email of emails) assertStringLength(email, "email", MAX_STRING_LENGTH);
+    return { kind: "user", emails };
   }
 
   throw new Error("Invalid Zulip send target; use stream:{stream}:{topic} or user:{email}.");

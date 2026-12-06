@@ -147,7 +147,7 @@ export async function handleSendAction(
   }
 
   const result = await sendZulipPrivateMessage(client, {
-    to: [target.email],
+    to: target.emails,
     content: fullContent,
   });
   auditOutboundSend({
