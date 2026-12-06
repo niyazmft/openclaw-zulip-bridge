@@ -8,6 +8,7 @@ import type { ZulipClient } from "./zulip/client.js";
 import { maskPII } from "./zulip/monitor-helpers.js";
 import { getZulipRuntime } from "./runtime.js";
 import { auditOutboundSend } from "./zulip/outbound-audit.js";
+import { guardChannelActionSend } from "./zulip/outbound-guard.js";
 
 function isHttpUrl(value: string): boolean {
   return /^https?:\/\//i.test(value);
@@ -83,10 +84,17 @@ export async function handleSendAction(
   client: ZulipClient,
   params: Record<string, unknown>,
   accountId?: string,
+  cfg?: unknown,
 ) {
   const to = readStringParam(params, "to", { required: true });
   const content = readSendMessageContent(params);
   const target = parseSendTarget(to);
+
+  // The `message` tool and the CLI reach Zulip here, not through the reply
+  // dispatcher, so without this call the credential guard covered only one of
+  // the two live send paths (#334). Guard before uploading attachments: a
+  // refused send must not leave an orphan upload behind.
+  guardChannelActionSend({ text: content, accountId, cfg, source: "channel-action" });
 
   // Attachments (#268): resolve media sources through the sandboxed upload
   // path and append the resulting links to the outgoing message.

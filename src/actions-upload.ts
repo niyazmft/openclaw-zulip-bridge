@@ -6,6 +6,7 @@ import { createBotWorkspace } from "./zulip/workspace.js";
 import { resolveZulipDataDir } from "./zulip/data-dir.js";
 import { sendMessageZulip } from "./zulip/send.js";
 import { auditOutboundSend } from "./zulip/outbound-audit.js";
+import { guardChannelActionSend } from "./zulip/outbound-guard.js";
 import { getZulipRuntime } from "./runtime.js";
 
 /**
@@ -25,6 +26,7 @@ export async function handleUploadFileAction(
   client: ZulipClient,
   params: Record<string, unknown>,
   accountId?: string,
+  cfg?: unknown,
 ): Promise<unknown> {
   const to = readStringParam(params, "to", { required: true });
   const bufferB64 = readStringParam(params, "buffer");
@@ -44,6 +46,11 @@ export async function handleUploadFileAction(
     readStringParam(params, "message") ??
     ""
   ).trim();
+
+  // The caption is agent-authored text on a send path that does not go through
+  // the reply dispatcher, so it needs the same credential guard (#334). Run it
+  // before staging bytes: a refused send must not leave an orphan upload.
+  guardChannelActionSend({ text: caption, accountId, cfg, source: "upload-caption" });
 
   const dataDir = resolveZulipDataDir(getZulipRuntime());
 
