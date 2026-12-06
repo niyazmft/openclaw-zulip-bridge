@@ -7,6 +7,9 @@ import path from "node:path";
 import {
   ActivityTraceManager,
   DEFAULT_TRACE_COALESCE_MS,
+  ROTATED_BOARD_NOTICE,
+  TRACE_BOARD_TTL_MS,
+  isEditWindowRefused,
   DEFAULT_TRACE_MAX_RATE,
   formatTraceDuration,
   renderTraceContent,
@@ -526,4 +529,110 @@ test("recoverInterruptedTraces: a failed edit is logged and the file is still cl
   // and must be surfaced (logs do not reach the host log on every host).
   assert.deepEqual(failures, [{ messageId: "msg-9", error: "Error: message was deleted" }]);
   assert.equal(existsSync(file), false);
+});
+
+
+// ── #344: a board must not outlive Zulip's edit window ─────────────────────
+
+class FakeScheduler {
+  private at = 0;
+  private seq = 0;
+  private timers = new Map<number, { at: number; fn: () => void }>();
+  now = () => this.at;
+  setTimeout = (fn: () => void, ms: number) => {
+    const id = ++this.seq;
+    this.timers.set(id, { at: this.at + ms, fn });
+    return id as unknown as NodeJS.Timeout;
+  };
+  clearTimeout = (handle: NodeJS.Timeout) => {
+    this.timers.delete(handle as unknown as number);
+  };
+  async advance(ms: number) {
+    const target = this.at + ms;
+    for (;;) {
+      const due = [...this.timers.entries()]
+        .filter(([, timer]) => timer.at <= target)
+        .sort((a, b) => a[1].at - b[1].at)[0];
+      if (!due) break;
+      const [id, timer] = due;
+      this.timers.delete(id);
+      this.at = timer.at;
+      timer.fn();
+      await delay(1);
+    }
+    this.at = target;
+  }
+}
+
+test("rotation: a running board moves to a fresh message at the constant TTL", async () => {
+  const scheduler = new FakeScheduler();
+  const { io, posts, edits } = makeIo();
+  const manager = new ActivityTraceManager({
+    io,
+    scheduler,
+    config: { traceCoalesceMs: 0 },
+  });
+  manager.start({ title: "long run", target: TARGET, id: "rot" });
+  await delay(1);
+  assert.equal(posts.length, 1);
+
+  await scheduler.advance(TRACE_BOARD_TTL_MS - 1);
+  assert.equal(posts.length, 1, "nothing rotates before the TTL");
+
+  await scheduler.advance(1);
+  assert.equal(posts.length, 2, "a fresh board is posted at the TTL");
+  assert.equal(
+    edits.some((e) => e.content === ROTATED_BOARD_NOTICE),
+    true,
+    "the old board points at the continuation",
+  );
+  assert.equal(manager.state("rot")?.messageId, "msg-2");
+  manager.stop();
+});
+
+test("rotation: a finished trace does not rotate", async () => {
+  const scheduler = new FakeScheduler();
+  const { io, posts } = makeIo();
+  const manager = new ActivityTraceManager({ io, scheduler, config: { traceCoalesceMs: 0 } });
+  const trace = manager.start({ title: "short run", target: TARGET, id: "short" });
+  trace.finish({ status: "done", summary: "done" });
+  await delay(1);
+  await scheduler.advance(TRACE_BOARD_TTL_MS * 2);
+  assert.equal(posts.length, 1);
+  manager.stop();
+});
+
+test("a refused terminal edit posts the final board once, never in a storm", async () => {
+  const scheduler = new FakeScheduler();
+  const ioState = makeIo();
+  const manager = new ActivityTraceManager({
+    io: ioState.io,
+    scheduler,
+    config: { traceCoalesceMs: 0 },
+  });
+  const trace = manager.start({ title: "finishes late", target: TARGET, id: "fin" });
+  await delay(1);
+  ioState.setEditError(
+    new Error("Zulip API 400 Bad Request: The time limit for editing this message has passed"),
+  );
+  trace.finish({ status: "done", summary: "done" });
+  await scheduler.advance(1_000);
+  await delay(5);
+
+  assert.equal(ioState.posts.length, 2, "the final render is posted to a fresh message");
+  assert.match(ioState.posts[1].content, /Done/);
+  const attempts = ioState.attempts();
+  await scheduler.advance(10_000);
+  await delay(5);
+  assert.equal(ioState.attempts(), attempts, "a refused final edit is not retried");
+  manager.stop();
+});
+
+test("isEditWindowRefused recognises the Zulip refusal and nothing else", () => {
+  assert.equal(
+    isEditWindowRefused(new Error("Zulip API 400 Bad Request: The time limit for editing this message has passed")),
+    true,
+  );
+  assert.equal(isEditWindowRefused(new Error("network unreachable")), false);
+  assert.equal(isEditWindowRefused("edit limit reached"), true);
 });
