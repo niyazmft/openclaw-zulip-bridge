@@ -315,6 +315,8 @@ Without both safeguards, admin actions will throw an error.
 | Agent memory / workspace | ❌ Host-global | Long-term memory, notes, and workspace files are scoped by the host, not by this plugin. |
 | Tool/credential scope | ❌ Host-global | The agent's tools and credentials are the same regardless of which user is talking. |
 
+**A group DM is one conversation.** Zulip private messages can have several members; a reply is addressed to **every** recipient from `message.display_recipient` (`resolveDmRecipients` in `src/zulip/dm-recipients.ts`, minus the bot itself), not just the sender — otherwise the rest of the group never sees the answer and the conversation forks (#346). A 1:1 DM still addresses exactly one recipient, and the `outbound_send` audit line names all of them.
+
 **Recommendations for multi-user deployments:**
 
 1. Treat stream sessions as **public context** — never rely on them for private data.

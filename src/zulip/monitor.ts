@@ -39,6 +39,7 @@ import { readAllowFromStore } from "./allowlist-store.js";
 import { startSessionArchiveRepair } from "./session-archive-repair.js";
 import { sendMessageZulip } from "./send.js";
 import { decidePolicy, resolveEffectiveAllowlists } from "./policy.js";
+import { resolveDmRecipients } from "./dm-recipients.js";
 import { createSenderRateLimiter } from "./rate-limit.js";
 import { ZulipQueueManager } from "./queue-manager.js";
 import { extractZulipUploadUrls, normalizeZulipEmojiName } from "./uploads.js";
@@ -819,7 +820,14 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
         }
       }
 
-      const to = kind === "dm" ? `user:${senderId}` : `stream:${streamName || streamId}:${topic}`;
+      // A group DM is one conversation: address every member, not just the
+      // sender, or the other participants never see the reply (#346).
+      const dmRecipients =
+        kind === "dm" ? resolveDmRecipients(message, account.email) : [];
+      const to =
+        kind === "dm"
+          ? `user:${(dmRecipients.length > 0 ? dmRecipients : [senderId]).join(",")}`
+          : `stream:${streamName || streamId}:${topic}`;
 
       // UX: Optionally send a "Thinking..." placeholder message immediately so users see activity.
       // If disabled (default), we rely on typing indicators only, which avoids one Zulip API round-trip.

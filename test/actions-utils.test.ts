@@ -71,7 +71,13 @@ test("parseSendTarget: parses stream:name:topic format", () => {
 test("parseSendTarget: parses user:email format", () => {
   const result = parseSendTarget("user:test@example.com");
   assert.equal(result.kind, "user");
-  assert.equal(result.email, "test@example.com");
+  assert.deepEqual(result.emails, ["test@example.com"]);
+});
+
+test("parseSendTarget: parses a multi-recipient user list (#346)", () => {
+  const result = parseSendTarget("user:a@example.com,b@example.com, c@example.com");
+  assert.equal(result.kind, "user");
+  assert.deepEqual(result.emails, ["a@example.com", "b@example.com", "c@example.com"]);
 });
 
 test("parseSendTarget: throws on missing topic for stream", () => {
