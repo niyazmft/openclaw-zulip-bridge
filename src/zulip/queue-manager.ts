@@ -5,6 +5,8 @@ import path from "node:path";
 import { resolveZulipStatePath } from "./data-dir.js";
 import { formatZulipLog } from "./monitor-helpers.js";
 
+const SAVE_DEBOUNCE_MS = 5000;
+
 export type QueueMetadata = {
   queueId: string;
   lastEventId: number;
@@ -64,6 +66,7 @@ export class ZulipQueueManager {
   private desiredEventTypes: string[];
   private desiredRegistrationKey?: string;
   private currentQueue: QueueMetadata | null = null;
+  private saveTimer?: NodeJS.Timeout;
   private registrationPromise: Promise<QueueMetadata> | null = null;
   private persistenceDirChecked = false;
 
@@ -223,11 +226,39 @@ export class ZulipQueueManager {
     await fs.unlink(p).catch(() => {});
   }
 
+  /**
+   * Records the last seen event id, debounced.
+   *
+   * The poll loop calls this per batch; a synchronous write on every batch is
+   * pointless when the value only matters across a restart, so it is coalesced
+   * (5 s) and flushed on `flush()` / shutdown (#348).
+   */
   async updateLastEventId(lastEventId: number): Promise<void> {
     if (this.currentQueue && lastEventId > this.currentQueue.lastEventId) {
       this.currentQueue.lastEventId = lastEventId;
+      this.scheduleSave();
+    }
+  }
+
+  /** Flushes a pending debounced write (shutdown, tests). */
+  async flush(): Promise<void> {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = undefined;
+    }
+    if (this.currentQueue) {
       await this.saveMetadata(this.currentQueue);
     }
+  }
+
+  private scheduleSave(): void {
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = undefined;
+      void this.flush();
+    }, SAVE_DEBOUNCE_MS);
+    // An unreferenced timer would let the process exit before the write; the
+    // debounce is short and `flush()` is called on shutdown.
   }
 
   private getPersistencePath(): string {

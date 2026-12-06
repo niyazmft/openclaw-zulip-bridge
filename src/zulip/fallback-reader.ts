@@ -69,6 +69,9 @@ function resolveSessionsDir(opts: FallbackReaderOptions): string {
   return path.join(dataDir, "agents", opts.agentId, "sessions");
 }
 
+/** A trajectory larger than this is skipped rather than parsed on the main thread. */
+export const MAX_TRAJECTORY_BYTES = 10 * 1024 * 1024;
+
 export async function readLatestAssistantTexts(
   opts: FallbackReaderOptions,
 ): Promise<string[] | null> {
@@ -111,6 +114,12 @@ export async function readLatestAssistantTexts(
     const fullPath = path.join(sessionsDir, name);
     let content: string;
     try {
+      // Stat before reading: one runaway trajectory must not be slurped into
+      // memory and split on the main thread (#348).
+      const stats = await fsi.stat(fullPath);
+      if (stats.size > MAX_TRAJECTORY_BYTES) {
+        continue;
+      }
       content = await fsi.readFile(fullPath, "utf8");
     } catch {
       continue;

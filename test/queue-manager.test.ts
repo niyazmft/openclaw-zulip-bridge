@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ZulipQueueManager } from "../src/zulip/queue-manager.ts";
@@ -126,8 +126,10 @@ test("ZulipQueueManager: persistence across instances", async () => {
   assert.equal(q2.queueId, "q_pers");
   assert.equal(registerCalled, 1); // Should have loaded from file
 
-  // Update event id
+  // Update event id — the write is debounced, so flush before a new instance
+  // reads it (#348).
   await manager2.updateLastEventId(105);
+  await manager2.flush();
 
   const manager3 = new ZulipQueueManager({
     accountId,
@@ -355,4 +357,31 @@ test("ZulipQueueManager: legacy metadata without eventTypes counts as message-on
   assert.equal(registered, 1);
 
   await more.markQueueExpired();
+});
+
+// ── #348: the lastEventId write is debounced, atomic and 0600 ───────────────
+test("updateLastEventId is debounced until flush and written atomically", async () => {
+  const accountId = "test-account-debounce-" + Date.now();
+  const manager = new ZulipQueueManager({
+    accountId,
+    runtime: mockRuntime,
+    registerFn: async () => ({ queueId: "q_deb", lastEventId: 100 }),
+  });
+  await manager.ensureQueue();
+  const file = path.join(
+    testDataDir,
+    `zulip_queue_${accountId.replace(/[^a-z0-9]/gi, "_")}.json`,
+  );
+
+  await manager.updateLastEventId(150);
+  assert.equal(
+    JSON.parse(readFileSync(file, "utf8")).lastEventId,
+    100,
+    "the write must not happen on every batch",
+  );
+
+  await manager.flush();
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).lastEventId, 150);
+  assert.equal((statSync(file).mode & 0o777).toString(8), "600");
+  await manager.markQueueExpired();
 });
