@@ -10,6 +10,7 @@ import {
   resolveAttachmentUrls,
 } from "../src/actions-send.js";
 import { setZulipRuntime } from "../src/runtime.js";
+import { resetAuditLoggers } from "../src/zulip/audit-log.js";
 
 function fakeClient(): { client: ZulipClient; calls: string[] } {
   const calls: string[] = [];
@@ -48,9 +49,11 @@ async function setMinimalRuntime() {
 test("uploadZulipFile rejects paths outside tmpdir/dataDir", async () => {
   await setMinimalRuntime();
   const { client } = fakeClient();
+  // `passwd` is also a sensitive basename, and #338 runs the name denylist
+  // before the root allowlist, so this may refuse for either reason.
   await assert.rejects(
     uploadZulipFile(client, "/etc/passwd"),
-    /Refusing to upload file from unauthorized path/,
+    /Refusing to upload (sensitive path|file from unauthorized path)/,
   );
 });
 
@@ -59,7 +62,7 @@ test("uploadZulipFile rejects path traversal into system files", async () => {
   const { client } = fakeClient();
   await assert.rejects(
     uploadZulipFile(client, "/tmp/../etc/passwd"),
-    /Refusing to upload file from unauthorized path/,
+    /Refusing to upload (sensitive path|file from unauthorized path)/,
   );
 });
 
@@ -333,5 +336,172 @@ test("uploadZulipFile still allows a non-sensitive data-dir file", async () => {
     assert.match(url, /user_uploads/);
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+// ── #338: the name denylist applies in every allowed root, not just dataDir ──
+
+test("uploadZulipFile applies the name denylist outside the data dir", async () => {
+  await setMinimalRuntime();
+  const { client } = fakeClient();
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "zulip-338-"));
+  const names = [
+    ".env",
+    ".env.local",
+    "host-tokens.txt",
+    "openclaw.json",
+    "zulip_dedupe_default.json",
+    "zulip_queue_default.json",
+    "zulip_traces_default.json",
+    "session.audit.log",
+    "db-password.txt",
+    "provider_api_key.txt",
+  ];
+  try {
+    for (const name of names) {
+      const file = path.join(dir, name);
+      await fs.writeFile(file, "value");
+      await assert.rejects(
+        uploadZulipFile(client, file),
+        /Refusing to upload sensitive path/,
+        `${name} must be refused from the tmpdir, not only from dataDir`,
+      );
+    }
+    // An ordinary file in the same root is still accepted.
+    const photo = path.join(dir, "photo.png");
+    await fs.writeFile(photo, "png");
+    const { url } = await uploadZulipFile(client, photo);
+    assert.match(url, /user_uploads/);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+// ── #339: a host-resolved buffer cannot launder a refused path ─────────────
+
+test("handleUploadFileAction validates the media path and ignores the buffer", async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "zulip-339-"));
+  setZulipRuntime(mockRuntimeFor(dataDir) as any);
+  const realFetch = globalThis.fetch;
+  let sendCalls = 0;
+  globalThis.fetch = (async () => {
+    sendCalls += 1;
+    return new Response(JSON.stringify({ result: "success", id: 7 }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "zulip-339-media-"));
+  const sensitive = path.join(dir, "notes.txt"); // ordinary name...
+  const good = path.join(dir, "photo.png");
+  try {
+    // ...but sensitive by content name when it is the *path* we must check.
+    const secretPath = path.join(dir, "host-token.txt");
+    await fs.writeFile(secretPath, "token");
+    await fs.writeFile(good, "good");
+
+    const { client, calls } = fakeClient();
+    // A benign buffer must not make a refused path uploadable.
+    await assert.rejects(
+      handleUploadFileAction(
+        client,
+        {
+          to: "stream:general",
+          media: secretPath,
+          filename: "photo.png",
+          buffer: Buffer.from("benign").toString("base64"),
+        },
+        "default",
+      ),
+      /Refusing to upload sensitive path/,
+    );
+    assert.equal(sendCalls, 0, "nothing may be sent when the named path is refused");
+
+    // A local media path is uploaded directly (the buffer is not trusted).
+    const result = (await handleUploadFileAction(
+      client,
+      {
+        to: "stream:general",
+        media: good,
+        filename: "photo.png",
+        buffer: Buffer.from("different bytes").toString("base64"),
+      },
+      "default",
+    )) as { url: string; success: boolean };
+    assert.equal(result.success, true);
+    assert.match(result.url, /^https:\/\/zulip\.example\.com\/user_uploads\//);
+    assert.ok(calls.some((c) => c === "fetch"), "the named path was uploaded");
+  } finally {
+    globalThis.fetch = realFetch;
+    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("handleUploadFileAction refuses a remote URL on an internal host", async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "zulip-339-ssrf-"));
+  setZulipRuntime(mockRuntimeFor(dataDir) as any);
+  try {
+    const { client } = fakeClient();
+    await assert.rejects(
+      handleUploadFileAction(
+        client,
+        {
+          to: "stream:general",
+          media: "http://169.254.169.254/latest/meta-data/",
+          buffer: Buffer.from("x").toString("base64"),
+        },
+        "default",
+      ),
+      /internal host/,
+    );
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+// ── #340: refusals are audited as media_upload_blocked ─────────────────────
+
+async function readAuditFile(dataDir: string, accountId = "default"): Promise<string> {
+  const file = path.join(dataDir, "audit", `${accountId}.audit.log`);
+  for (let i = 0; i < 40; i += 1) {
+    try {
+      return await fs.readFile(file, "utf8");
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+  return "";
+}
+
+test("a refused attachment is audited with a masked name and a reason", async () => {
+  const dataDir = await setMinimalRuntime();
+  resetAuditLoggers();
+  const { client } = fakeClient();
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "zulip-340-"));
+  const sensitive = path.join(dir, ".env");
+  const good = path.join(dir, "photo.png");
+  try {
+    await fs.writeFile(sensitive, "TOKEN");
+    await fs.writeFile(good, "png");
+
+    const urls = await resolveAttachmentUrls(client, [sensitive], { accountId: "default" });
+    assert.deepEqual(urls, []);
+    const log = await readAuditFile(dataDir);
+    assert.match(log, /media_upload_blocked/);
+    assert.match(log, /"reason":"sensitive-path"/);
+    assert.match(log, /"source":"channel-action"/);
+    assert.equal(log.includes(dir), false, "the full path must not be recorded");
+
+    // An ordinary attachment produces no refusal event.
+    resetAuditLoggers();
+    await fs.rm(path.join(dataDir, "audit"), { recursive: true, force: true });
+    await resolveAttachmentUrls(client, [good], { accountId: "default" });
+    const after = await readAuditFile(dataDir);
+    assert.equal(after.includes("media_upload_blocked"), false);
+  } finally {
+    resetAuditLoggers();
+    await fs.rm(dir, { recursive: true, force: true });
   }
 });

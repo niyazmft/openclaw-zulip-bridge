@@ -679,6 +679,26 @@ export async function sendZulipPrivateMessage(
 }
 
 /**
+ * Why an upload was refused. Recorded on the audit line (#340).
+ */
+export type UploadRefusalReason =
+  | "sensitive-path"
+  | "unauthorized-path"
+  | "symlink"
+  | "not-a-file"
+  | "unreadable";
+
+/** A refusal the caller should audit; the message is safe to show (no content). */
+export class UploadRefusedError extends Error {
+  readonly reason: UploadRefusalReason;
+  constructor(reason: UploadRefusalReason, message: string) {
+    super(message);
+    this.name = "UploadRefusedError";
+    this.reason = reason;
+  }
+}
+
+/**
  * Uploads a local file to the Zulip server.
  * Security: This function relies on the caller (e.g., sendMessageZulip) to ensure that the
  * `filePath` refers to a safe, temporary, or verified local file and not an arbitrary
@@ -700,10 +720,12 @@ export async function uploadZulipFile(
   const isAllowedPath = (candidate: string) =>
     allowedPaths.some((allowed) => candidate.startsWith(allowed));
 
-  // Security: the data dir also holds the gateway config, channel credentials,
-  // session transcripts and the audit log. A prompt-injected agent must not be
-  // able to exfiltrate any of those to Zulip, so refuse them explicitly even
-  // though they sit under an allowed root.
+  // Security: the data dir holds the gateway config, channel credentials,
+  // session transcripts and the audit log, and the system tmpdir is an allowed
+  // root that is world-writable on many hosts. The name denylist is therefore
+  // evaluated for **every** allowed root, from the basename (#338): a
+  // `/tmp/.env` or `/tmp/host-tokens.txt` is exactly as dangerous as one under
+  // the data dir.
   const SENSITIVE_FILE_NAMES = new Set([
     "openclaw.json",
     ".env",
@@ -711,15 +733,46 @@ export async function uploadZulipFile(
     "honcho-memory.json",
   ]);
   const SENSITIVE_DIR_NAMES = new Set(["credentials", "audit", "agents", "sessions"]);
+  // Plugin state files: not credentials, but they carry message ids, session
+  // keys and reaction user ids.
+  const SENSITIVE_STATE_PREFIXES = [
+    "zulip_dedupe_",
+    "zulip_queue_",
+    "zulip_traces_",
+  ];
+  // Credential-named files the sibling refuses by pattern.
+  const SENSITIVE_BASENAME_PARTS = [
+    "secret",
+    "token",
+    "passwd",
+    "password",
+    "api_key",
+    "apikey",
+    "api-key",
+  ];
+
+  const isSensitiveBasename = (candidate: string): boolean => {
+    const base = path.basename(candidate).toLowerCase();
+    if (!base) return false;
+    if (SENSITIVE_FILE_NAMES.has(base)) return true;
+    if (base.startsWith(".env")) return true;
+    if (base.includes(".audit.log")) return true;
+    if (SENSITIVE_STATE_PREFIXES.some((prefix) => base.startsWith(prefix))) return true;
+    return SENSITIVE_BASENAME_PARTS.some((part) => base.includes(part));
+  };
+
   const isSensitivePath = (candidate: string): boolean => {
+    if (isSensitiveBasename(candidate)) {
+      return true;
+    }
+    // Directory components only apply inside the data dir; elsewhere the
+    // basename rules are the whole check.
     const rel = path.relative(dataDir, candidate);
-    if (!rel || rel.startsWith("..")) {
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
       return false;
     }
     const parts = rel.toLowerCase().split(/[\\/]+/);
-    return parts.some(
-      (part) => SENSITIVE_FILE_NAMES.has(part) || SENSITIVE_DIR_NAMES.has(part),
-    );
+    return parts.some((part) => SENSITIVE_DIR_NAMES.has(part));
   };
 
   // Relative paths (e.g. "haiku.txt" from the agent workspace) resolve
@@ -738,13 +791,15 @@ export async function uploadZulipFile(
   for (const candidate of candidates) {
     const resolved = path.resolve(candidate);
     if (isSensitivePath(resolved)) {
-      lastRefusal = new Error(
-        `Refusing to upload sensitive path (config/credentials/sessions): ${filePath}.`,
+      lastRefusal = new UploadRefusedError(
+        "sensitive-path",
+        `Refusing to upload sensitive path (config/credentials/sessions/state): ${filePath}.`,
       );
       continue;
     }
     if (!isAllowedPath(resolved)) {
-      lastRefusal = new Error(
+      lastRefusal = new UploadRefusedError(
+        "unauthorized-path",
         `Refusing to upload file from unauthorized path: ${filePath}. ` +
         `Allowed paths are under ${tmpDir} or ${dataDir}.`,
       );
@@ -756,13 +811,20 @@ export async function uploadZulipFile(
       break;
     } catch (err) {
       // Not found here (or symlink-refused) — try the next candidate.
-      lastRefusal = err instanceof Error ? err : new Error(String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      const reason: UploadRefusalReason = /Symlinks are not allowed/.test(message)
+        ? "symlink"
+        : /Only regular files/.test(message)
+          ? "not-a-file"
+          : "unreadable";
+      lastRefusal = err instanceof Error ? err : new Error(message);
+      (lastRefusal as { reason?: UploadRefusalReason }).reason ??= reason;
     }
   }
   if (!buffer || !resolvedPath) {
     throw (
       lastRefusal ??
-      new Error(`Refusing to upload file: unable to read ${filePath}.`)
+      new UploadRefusedError("unreadable", `Refusing to upload file: unable to read ${filePath}.`)
     );
   }
 

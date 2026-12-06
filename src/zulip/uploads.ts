@@ -69,6 +69,9 @@ function resolveFilename(url: string, contentDisposition?: string | null): strin
   return path.basename(filename);
 }
 
+/** Request budget for an inbound upload download (matches the sibling's 30s). */
+const DOWNLOAD_TIMEOUT_MS = 30_000;
+
 export async function downloadZulipUpload(
   url: string,
   baseUrl: string,
@@ -80,11 +83,34 @@ export async function downloadZulipUpload(
   if (target.origin !== baseOrigin || !target.pathname.includes("/user_uploads/")) {
     throw new Error("Refusing to download Zulip upload from non-Zulip origin");
   }
-  const res = await fetch(url, {
-    headers: {
-      Authorization: `Basic ${authHeader}`,
-    },
-  });
+  // Security: the origin pin above only covers the URL we were given — a
+  // redirect is resolved by the HTTP client *after* that check, so following one
+  // defeats it entirely (#341). `redirect: "manual"` returns the 3xx response
+  // instead of hopping, and it is refused explicitly below. The timeout keeps a
+  // slow-loris realm from holding the turn open forever.
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: {
+        Authorization: `Basic ${authHeader}`,
+      },
+      redirect: "manual",
+      signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+    });
+  } catch (err) {
+    const name = (err as Error)?.name;
+    if (name === "TimeoutError" || name === "AbortError") {
+      throw new Error(
+        `Zulip upload download timed out after ${DOWNLOAD_TIMEOUT_MS}ms`,
+      );
+    }
+    throw err;
+  }
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error(
+      `Refusing to download Zulip upload: the realm answered ${res.status} (redirects are not followed)`,
+    );
+  }
   if (!res.ok) {
     throw new Error(`Zulip upload download failed: ${res.status} ${res.statusText}`);
   }

@@ -71,3 +71,55 @@ export function auditOutboundSend(input: OutboundAuditInput): void {
     // Diagnostics only — a broken audit write must never fail a delivered message.
   }
 }
+
+/** Path/URL shapes whose basename is safe to record. */
+function maskedBasename(value: string): string {
+  const raw = (value ?? "").trim();
+  if (!raw) return "";
+  let base = raw;
+  try {
+    base = raw.includes("://") ? new URL(raw).pathname.split("/").pop() ?? "" : raw;
+  } catch {
+    base = raw;
+  }
+  base = base.split(/[\\/]+/).filter(Boolean).pop() ?? base;
+  return maskPII(base.slice(0, 64));
+}
+
+export type MediaUploadBlockedInput = {
+  accountId?: string;
+  /** The path or URL that was refused. Only its basename is recorded. */
+  path: string;
+  /** Why it was refused: `sensitive-path`, `unauthorized-path`, `symlink`, … */
+  reason: string;
+  source: "channel-action" | "upload-file" | "reply";
+};
+
+/**
+ * Audits a refused upload (#340).
+ *
+ * The denylist exists to stop exfiltration, so a refusal is the one event that
+ * must leave a durable record: without it an attempted exfiltration looked
+ * identical to a message that never had an attachment. Emitted outside every
+ * feature flag (the #326 lesson) through the shared per-account logger.
+ *
+ * The recorded name is the **basename only** — never a full home-directory path
+ * and never file content.
+ */
+export function auditMediaUploadBlocked(input: MediaUploadBlockedInput): void {
+  try {
+    const accountId = input.accountId?.trim() || "default";
+    const logger = getAuditLogger(accountId, { runtime: getZulipRuntime() });
+    void logger.log({
+      ts: new Date().toISOString(),
+      event: "media_upload_blocked",
+      accountId,
+      direction: "outbound",
+      source: input.source,
+      reason: input.reason,
+      name: maskedBasename(input.path),
+    });
+  } catch {
+    // Diagnostics only — a refused upload was already refused.
+  }
+}
