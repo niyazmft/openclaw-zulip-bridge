@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decidePolicy } from "../src/zulip/policy.ts";
+import { decidePolicy, resolveEffectiveAllowlists } from "../src/zulip/policy.ts";
 
 test("Policy Logic: DM - open allows everyone", () => {
   const result = decidePolicy({
@@ -290,4 +290,45 @@ test("Policy Logic: Group - cannot detect mention does not drop if mentioned but
     canDetectMention: false
   });
   assert.strictEqual(result.shouldDrop, false);
+});
+
+// ── #335: a DM pairing approval is not a stream grant ──────────────────────
+
+test("resolveEffectiveAllowlists merges the pairing store into the DM list only", () => {
+  const merged = resolveEffectiveAllowlists({
+    configAllowFrom: ["owner@example.com"],
+    configGroupAllowFrom: ["team@example.com"],
+    storeAllowFrom: ["paired@example.com"],
+  });
+  assert.deepEqual(merged.allowFrom, ["owner@example.com", "paired@example.com"]);
+  assert.deepEqual(merged.groupAllowFrom, ["team@example.com"], "the store must not widen stream access");
+});
+
+test("resolveEffectiveAllowlists keeps an empty stream list empty", () => {
+  const merged = resolveEffectiveAllowlists({
+    configAllowFrom: [],
+    configGroupAllowFrom: [],
+    storeAllowFrom: ["paired@example.com"],
+  });
+  assert.deepEqual(merged.allowFrom, ["paired@example.com"]);
+  assert.deepEqual(merged.groupAllowFrom, [], "pairing alone authorises no stream");
+});
+
+test("resolveEffectiveAllowlists keeps the caller's DM fallback intact", () => {
+  // The monitor passes the DM list when no groupAllowFrom is configured.
+  const merged = resolveEffectiveAllowlists({
+    configAllowFrom: ["owner@example.com"],
+    configGroupAllowFrom: ["owner@example.com"],
+    storeAllowFrom: ["paired@example.com"],
+  });
+  assert.deepEqual(merged.groupAllowFrom, ["owner@example.com"]);
+});
+
+test("resolveEffectiveAllowlists de-duplicates and preserves order", () => {
+  const merged = resolveEffectiveAllowlists({
+    configAllowFrom: ["a@example.com", "b@example.com"],
+    configGroupAllowFrom: [],
+    storeAllowFrom: ["b@example.com", "c@example.com"],
+  });
+  assert.deepEqual(merged.allowFrom, ["a@example.com", "b@example.com", "c@example.com"]);
 });

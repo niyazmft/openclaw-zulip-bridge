@@ -71,3 +71,30 @@ export function decidePolicy(ctx: PolicyContext): PolicyResult {
 
   return { shouldDrop: false };
 }
+
+/**
+ * Resolves the effective DM and stream allowlists (#335).
+ *
+ * A DM pairing approval is stored in the pairing store, and that store used to
+ * be unioned into **both** lists — so approving a stranger's DM silently granted
+ * them stream access too. Hermes keeps `ZULIP_ALLOWED_USERS` and
+ * `ZULIP_GROUP_ALLOW_FROM` strictly separate, and so does this.
+ *
+ * Rules:
+ * - the store widens **DM** authorisation only;
+ * - an explicitly configured stream list is used as-is;
+ * - the caller's fallback (`no groupAllowFrom` → reuse the DM list) is preserved,
+ *   because an operator who wrote no stream list plausibly meant "the same
+ *   people" — that is a config decision, not a pairing grant.
+ */
+export function resolveEffectiveAllowlists(params: {
+  configAllowFrom: string[];
+  /** Already fallback-resolved by the caller (DM list when unset). */
+  configGroupAllowFrom: string[];
+  storeAllowFrom: string[];
+}): { allowFrom: string[]; groupAllowFrom: string[] } {
+  return {
+    allowFrom: Array.from(new Set([...params.configAllowFrom, ...params.storeAllowFrom])),
+    groupAllowFrom: params.configGroupAllowFrom,
+  };
+}
