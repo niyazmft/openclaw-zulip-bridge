@@ -985,7 +985,7 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
         allowTextCommands: String(allowTextCommands),
         commandAuthorized: String(commandAuthorized),
       });
-      const dispatchError = await sessionDispatchQueue.run(
+      const dispatchOutcome = await sessionDispatchQueue.run(
         sessionKey,
         () =>
           dispatchZulipReply({
@@ -1130,6 +1130,12 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
         },
       );
 
+      // `deliver_empty` is the durable record; this is its room-visible
+      // counterpart (#345). A cancelled run is not a silent run.
+      const dispatchError = dispatchOutcome?.dispatchError;
+      const silentRun =
+        !dispatchError && !dispatchOutcome?.cancelled && !dispatchOutcome?.deliveredAny;
+
       if (reactionsEnabled) {
         if (reactionClearOnFinish) {
           logger?.info?.("zulip reaction remove start", {
@@ -1145,7 +1151,7 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
             logVerbose: logVerboseMessage,
           });
         }
-        if (dispatchError) {
+        if (dispatchError || silentRun) {
           logger?.info?.("zulip reaction add error", {
             accountId: account.accountId,
             messageId,
@@ -1183,6 +1189,31 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
                 topic,
               },
             ).catch(() => undefined);
+          }
+          if (silentRun) {
+            // A run that delivered nothing used to keep its green ✅ and say
+            // nothing, which is indistinguishable from being ignored (#345).
+            // Edit the placeholder when one exists so the notice is not a
+            // second message in the topic.
+            void (async () => {
+              const notice = "⚠️ No reply was produced for this request.";
+              const phId =
+                placeholderMessageId ?? (await placeholderPromise?.catch(() => undefined));
+              if (phId) {
+                try {
+                  await editZulipMessage(client, { messageId: phId, content: notice });
+                  return;
+                } catch (editErr) {
+                  logVerboseMessage(
+                    `zulip placeholder silent-run cleanup failed: ${String(editErr)}`,
+                  );
+                }
+              }
+              await sendMessageZulip(to, notice, {
+                accountId: account.accountId,
+                topic,
+              }).catch(() => undefined);
+            })();
           }
         } else {
           logger?.info?.("zulip reaction add success", {

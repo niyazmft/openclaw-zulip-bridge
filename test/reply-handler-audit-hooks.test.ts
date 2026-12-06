@@ -156,7 +156,7 @@ test("deliver_empty does not fire when the dispatch threw", async () => {
     }),
   );
 
-  assert.ok(result instanceof Error, "the dispatch error is still propagated");
+  assert.ok(result.dispatchError instanceof Error, "the dispatch error is still propagated");
   assert.deepEqual(calls, [], "a failed run is reported as a failure, not as empty");
 });
 
@@ -288,7 +288,7 @@ test("dispatch_failed fires when the run errors, so silence is attributable", as
     }),
   );
 
-  assert.ok(result instanceof Error, "the error is still propagated to the caller");
+  assert.ok(result.dispatchError instanceof Error, "the error is still propagated to the caller");
   assert.equal(failures.length, 1, "a failed run must be audited");
   assert.match(failures[0].error, /SessionWorkStartInvalidatedError/);
   assert.equal(failures[0].cancelled, false);
@@ -321,4 +321,18 @@ test("dispatch_failed does not fire on a successful run", async () => {
     }),
   );
   assert.deepEqual(failures, []);
+});
+
+// ── #345: the caller needs the delivery outcome, not just the error ────────
+
+test("the run boundary reports whether anything was delivered", async () => {
+  const empty = await dispatchZulipReply(makeParams({}));
+  assert.equal(empty.deliveredAny, false, "a silent run is reported as such");
+  assert.equal(empty.dispatchError, undefined);
+  assert.equal(empty.cancelled, false);
+
+  const delivered = await dispatchZulipReply(
+    makeParams({ core: makeCore({ deliverText: "an answer" }) }),
+  );
+  assert.equal(delivered.deliveredAny, true);
 });

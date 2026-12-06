@@ -112,7 +112,7 @@ test("run boundary: starts a trace in the reply's topic and finalizes it on succ
   const params = makeParams({ traceManager: manager, traceTitle: "fix the failing test" });
 
   const result = await dispatchZulipReply(params);
-  assert.equal(result, undefined);
+  assert.equal(result.dispatchError, undefined);
 
   assert.equal(posts.length, 1);
   assert.equal(posts[0].target.to, "stream:main:general");
@@ -173,7 +173,7 @@ test("run boundary: a failed run finalizes its trace with ❌ and does not chang
   });
 
   const result = await dispatchZulipReply(params);
-  assert.equal(result, boom, "dispatch error must still be returned to the caller");
+  assert.equal(result.dispatchError, boom, "dispatch error must still be returned to the caller");
 
   await manager.settle(manager.list()[0].id);
   const final = edits[edits.length - 1];
@@ -227,7 +227,7 @@ test("trace failures never turn a successful dispatch into a failure", async () 
   const params = makeParams({ traceManager: manager, traceTitle: "doomed trace" });
 
   const result = await dispatchZulipReply(params);
-  assert.equal(result, undefined, "a dead trace must not fail the run");
+  assert.equal(result.dispatchError, undefined, "a dead trace must not fail the run");
   await manager.settle(manager.list()[0].id);
   assert.equal(edits.length, 0);
   manager.stop();
@@ -239,7 +239,7 @@ test("no trace manager means no trace writes at all", async () => {
   // Manager exists but is not wired into the dispatch: nothing should be written.
   const params = makeParams({ traceTitle: "unwired" });
   const result = await dispatchZulipReply(params);
-  assert.equal(result, undefined);
+  assert.equal(result.dispatchError, undefined);
   assert.equal(posts.length, 0);
   assert.equal(manager.list().length, 0);
   manager.stop();
