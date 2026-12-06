@@ -26,6 +26,8 @@ export type SenderRateLimiter = {
 };
 
 const WINDOW_MS = 60_000;
+/** Beyond this many tracked senders, expired windows are swept (#348). */
+const MAX_TRACKED_SENDERS = 10_000;
 
 /**
  * Creates a sliding-window limiter keyed by sender.
@@ -56,6 +58,16 @@ export function createSenderRateLimiter(opts: {
       }
       const count = (counts.get(senderId) ?? 0) + 1;
       counts.set(senderId, count);
+      if (counts.size > MAX_TRACKED_SENDERS) {
+        // Drop every sender whose window has expired; the map is otherwise an
+        // unbounded per-person log on a long-lived gateway.
+        for (const [key, startedAt] of windowStartedAt) {
+          if (at - startedAt > WINDOW_MS) {
+            windowStartedAt.delete(key);
+            counts.delete(key);
+          }
+        }
+      }
       return { allowed: count <= maxRate, count, limit: maxRate };
     },
   };

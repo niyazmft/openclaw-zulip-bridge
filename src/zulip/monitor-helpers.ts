@@ -172,7 +172,6 @@ export function trackConversationMetadata(params: {
 
   const msgCount = (messageCounts.get(sessionKey) ?? 0) + 1;
   messageCounts.set(sessionKey, msgCount);
-
   const lastMsgTime = lastMessageTimes.get(sessionKey);
   const sessionGap = lastMsgTime ? now - lastMsgTime : 0;
   lastMessageTimes.set(sessionKey, now);
@@ -186,9 +185,31 @@ export function trackConversationMetadata(params: {
     lastTopicCache.set(channelId, topic);
   }
 
+  // Bookkeeping maps were never deleted, so a long-lived gateway grew them
+  // without bound (#348). Cap by insertion order *after* this turn's writes;
+  // the rate limiter does the same for its own window map.
+  pruneMapBySize(messageCounts, MAX_TRACKED_SENDERS);
+  pruneMapBySize(lastMessageTimes, MAX_TRACKED_SENDERS);
+  pruneMapBySize(lastTopicCache, MAX_TRACKED_SENDERS);
+
   return {
     conversationTurn: msgCount,
     sessionGapSeconds: Math.round(sessionGap / 1000),
     topicChanged,
   };
 }
+
+/** Cap a bookkeeping map, evicting the oldest insertions (Map order is insertion order). */
+export function pruneMapBySize<K>(map: Map<K, unknown>, max: number): number {
+  let evicted = 0;
+  while (map.size > max) {
+    const oldest = map.keys().next();
+    if (oldest.done) break;
+    map.delete(oldest.value);
+    evicted += 1;
+  }
+  return evicted;
+}
+
+/** Per-sender bookkeeping never needs more than this many keys. */
+export const MAX_TRACKED_SENDERS = 10_000;

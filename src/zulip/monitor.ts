@@ -33,6 +33,8 @@ import {
   delay,
   isMonitoredStream,
   trackConversationMetadata,
+  pruneMapBySize,
+  MAX_TRACKED_SENDERS,
 } from "./monitor-helpers.js";
 import { ZulipDedupeStore } from "./dedupe-store.js";
 import { readAllowFromStore } from "./allowlist-store.js";
@@ -739,6 +741,7 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
         if (turnLimit > 0) {
           const dmTurnCount = (dmBaseMessageCounts.get(baseSessionKey) ?? 0) + 1;
           dmBaseMessageCounts.set(baseSessionKey, dmTurnCount);
+          pruneMapBySize(dmBaseMessageCounts, MAX_TRACKED_SENDERS);
           const epoch = Math.floor((dmTurnCount - 1) / turnLimit);
           if (epoch > 0) {
             baseSessionKey = `${baseSessionKey}:session:${epoch}`;
@@ -1550,6 +1553,8 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
     // resume where it left off.
     // duplicate message processing after restart.
     await dedupeStore.flush();
+    // The queue write is debounced; a graceful stop must not lose the last id.
+    await queueManager.flush().catch(() => undefined);
   } catch (err) {
     logger?.error?.("zulip monitor fatal error", {
       accountId: opts.accountId,

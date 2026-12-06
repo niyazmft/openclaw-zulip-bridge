@@ -48,6 +48,11 @@ async function saveZulipMediaBuffer(params: {
 /**
  * Downloads and saves attachments from a list of Zulip upload URLs.
  */
+/** At most this many attachments are fetched from one message (#348). */
+export const MAX_ATTACHMENTS_PER_MESSAGE = 10;
+/** At most this many attachment downloads run at once (#348). */
+export const MAX_ATTACHMENT_CONCURRENCY = 4;
+
 export async function downloadAttachments(params: {
   core: ReturnType<typeof getZulipRuntime>;
   uploadUrls: string[];
@@ -58,8 +63,24 @@ export async function downloadAttachments(params: {
   messageId: string;
 }): Promise<{ mediaPaths: string[]; mediaTypes: string[]; mediaUrls: string[] }> {
   const { core, uploadUrls, baseUrl, authHeader, mediaMaxBytes, accountId, messageId } = params;
-  const results = await Promise.all(
-    uploadUrls.map(async (uploadUrl) => {
+
+  // Bound the fan-out (#348): a message with many links used to start one
+  // download per link, each buffering up to `mediaMaxBytes`. Ten attachments and
+  // four concurrent fetches keep the worst case flat.
+  const capped = uploadUrls.slice(0, MAX_ATTACHMENTS_PER_MESSAGE);
+  if (uploadUrls.length > capped.length) {
+    core.error?.(
+      formatZulipLog("zulip attachment fan-out capped", {
+        accountId,
+        messageId,
+        total: uploadUrls.length,
+        kept: capped.length,
+        dropped: uploadUrls.length - capped.length,
+      }),
+    );
+  }
+
+  const fetchOne = async (uploadUrl: string) => {
       try {
         const downloaded = await downloadZulipUpload(
           uploadUrl,
@@ -92,7 +113,24 @@ export async function downloadAttachments(params: {
         );
       }
       return null;
-    }),
+  };
+
+  // Small worker pool: at most MAX_ATTACHMENT_CONCURRENCY downloads in flight.
+  const results: Array<{ path: string; type: string; url: string } | null> =
+    new Array(capped.length).fill(null);
+  let nextIndex = 0;
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const index = nextIndex++;
+      if (index >= capped.length) return;
+      results[index] = await fetchOne(capped[index]);
+    }
+  };
+  await Promise.all(
+    Array.from(
+      { length: Math.min(MAX_ATTACHMENT_CONCURRENCY, capped.length) },
+      () => worker(),
+    ),
   );
 
   const mediaPaths: string[] = [];

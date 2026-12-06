@@ -272,3 +272,24 @@ describe("readLatestAssistantTexts", () => {
     assert.deepStrictEqual(result, ["ok"]);
   });
 });
+
+// ── #348: one runaway trajectory must not be slurped into memory ──────────
+test("readLatestAssistantTexts skips a trajectory larger than the size guard", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "zulip-fallback-big-"));
+  const sessionsDir = path.join(tmpDir, "agents", AGENT_ID, "sessions");
+  await fs.mkdir(sessionsDir, { recursive: true });
+  const file = path.join(sessionsDir, "big.trajectory.jsonl");
+  await fs.writeFile(file, artifactsEvent({ sessionKey: SESSION_KEY, assistantTexts: ["x"] }));
+  // Sparse file: the reader stats before reading, so content does not matter.
+  await fs.truncate(file, 11 * 1024 * 1024);
+  try {
+    const result = await readLatestAssistantTexts({
+      dataDir: tmpDir,
+      agentId: AGENT_ID,
+      sessionKey: SESSION_KEY,
+    });
+    assert.equal(result, null, "an oversized trajectory is skipped, not parsed");
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

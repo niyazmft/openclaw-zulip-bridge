@@ -4,6 +4,9 @@ import {
   formatInboundFromLabel,
   isMonitoredStream,
   maskPII,
+  pruneMapBySize,
+  MAX_TRACKED_SENDERS,
+  trackConversationMetadata,
 } from "../src/zulip/monitor-helpers.ts";
 
 describe("isMonitoredStream", () => {
@@ -198,5 +201,40 @@ describe("maskPII hardening (#343)", () => {
 
   test("leaves ordinary words alone", () => {
     assert.strictEqual(maskPII("general"), "ge***al");
+  });
+});
+
+// ── #348: bookkeeping maps are bounded ─────────────────────────────────────
+describe("pruneMapBySize (#348)", () => {
+  test("evicts the oldest insertions down to the cap", () => {
+    const map = new Map<string, number>();
+    for (let i = 0; i < 10; i += 1) map.set(`k${i}`, i);
+    assert.equal(pruneMapBySize(map, 4), 6);
+    assert.equal(map.size, 4);
+    assert.deepEqual([...map.keys()], ["k6", "k7", "k8", "k9"]);
+  });
+
+  test("trackConversationMetadata keeps each map under the cap", () => {
+    const messageCounts = new Map<string, number>();
+    const lastMessageTimes = new Map<string, number>();
+    const lastTopicCache = new Map<string, string>();
+    for (let i = 0; i < MAX_TRACKED_SENDERS + 5; i += 1) {
+      messageCounts.set(`old-${i}`, i);
+      lastMessageTimes.set(`old-${i}`, i);
+      lastTopicCache.set(`old-${i}`, "topic");
+    }
+    trackConversationMetadata({
+      sessionKey: "fresh",
+      channelId: "1",
+      topic: "general",
+      isDM: false,
+      now: 1,
+      messageCounts,
+      lastMessageTimes,
+      lastTopicCache,
+    });
+    assert.ok(messageCounts.size <= MAX_TRACKED_SENDERS);
+    assert.ok(lastMessageTimes.size <= MAX_TRACKED_SENDERS);
+    assert.ok(lastTopicCache.size <= MAX_TRACKED_SENDERS);
   });
 });
