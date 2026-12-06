@@ -8,6 +8,9 @@ import {
   MAX_STRING_LENGTH,
 } from "./actions-utils.js";
 import type { ZulipClient } from "./zulip/client.js";
+import { redactOutboundText } from "./zulip/outbound-guard.js";
+import { resolveZulipAccount } from "./zulip/accounts.js";
+import { getZulipRuntime } from "./runtime.js";
 import {
   fetchZulipMessages,
   editZulipMessage,
@@ -45,11 +48,48 @@ export async function handleReadAction(
 export async function handleEditAction(
   client: ZulipClient,
   params: Record<string, unknown>,
+  accountId?: string,
+  cfg?: unknown,
 ) {
   const messageId = readMessageId(params);
   const content = readMessageContent(params);
-  await editZulipMessage(client, { messageId, content });
-  return jsonResult({ ok: true, edited: messageId });
+
+  // An edit can rewrite any bot message, so it is a credential-exfiltration path
+  // just like a send — but blocking would leave the old content in place, so it
+  // redacts and proceeds (#343), matching what trace edits already do.
+  const runtime = getZulipRuntime();
+  const resolvedCfg =
+    cfg ??
+    (() => {
+      try {
+        return runtime.config?.current?.();
+      } catch {
+        return undefined;
+      }
+    })();
+  let apiKey: string | undefined;
+  try {
+    apiKey = resolveZulipAccount({
+      cfg: (resolvedCfg ?? {}) as never,
+      accountId,
+    }).apiKey;
+  } catch {
+    // Best effort: config + env values still redact.
+  }
+  const { text, redacted } = redactOutboundText({
+    text: content,
+    cfg: resolvedCfg,
+    accountId,
+    apiKey,
+  });
+  if (redacted > 0) {
+    runtime.logging
+      ?.getChildLogger?.({ module: "zulip" })
+      ?.warn?.("zulip edit redacted credentials", { redacted });
+  }
+
+  await editZulipMessage(client, { messageId, content: text });
+  return jsonResult({ ok: true, edited: messageId, redacted });
 }
 
 export async function handleDeleteAction(

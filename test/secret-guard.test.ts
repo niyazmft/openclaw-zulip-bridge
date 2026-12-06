@@ -376,3 +376,36 @@ test("the upload-file caption is guarded before any bytes leave", async () => {
     fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
+
+// ── #343: an edit redacts instead of refusing (blocking would leave the old
+//    content, and possibly the credential, in place) ───────────────────────
+
+test("the agent edit action redacts a known credential", async () => {
+  const { handleEditAction } = await import("../src/actions-messages.ts");
+  const cfg = cfgWith(SECRET);
+  installRuntime(cfg, fs.mkdtempSync(path.join(os.tmpdir(), "zulip-guard-edit-")));
+  const seen: string[] = [];
+  const client = {
+    baseUrl: "https://zulip.example.com",
+    authHeader: "dGVzdDp0ZXN0",
+    fetchImpl: (async () => new Response("{}", { status: 200 })) as never,
+    request: (async (_path: string, init: { body?: string }) => {
+      seen.push(new URLSearchParams(String(init?.body ?? "")).get("content") ?? "");
+      return { result: "success" };
+    }) as never,
+  } as never;
+  try {
+    const result = (await handleEditAction(
+      client,
+      { messageId: "42", message: `apiKey=${SECRET}` },
+      "default",
+      cfg,
+    )) as { redacted?: number };
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].includes(SECRET), false, "the edit must not carry the credential");
+    assert.match(seen[0], /\[redacted\]/);
+    assert.equal(result.redacted, 1);
+  } finally {
+    clearZulipRuntime();
+  }
+});

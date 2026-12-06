@@ -32,6 +32,7 @@ import { resolveZulipAccount } from "./accounts.js";
 import { sendMessageZulip } from "./send.js";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/channel-core";
 import fs from "node:fs/promises";
+import { writeStateFile } from "./fs-utils.js";
 
 export type TraceStepStatus = "running" | "done" | "failed" | "note";
 
@@ -378,7 +379,7 @@ export class ActivityTraceManager {
         createdAt: state.createdAt,
       });
     }
-    void fs.writeFile(this.persistPath, JSON.stringify(pending), "utf8").catch((err) => {
+    void writeStateFile(this.persistPath, JSON.stringify(pending)).catch((err) => {
       this.log?.warn?.("zulip activity trace persist failed", { error: String(err) });
     });
   }

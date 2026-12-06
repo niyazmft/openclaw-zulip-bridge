@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { writeStateFile } from "./fs-utils.js";
 import path from "node:path";
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import { resolveZulipStatePath } from "./data-dir.js";
@@ -63,7 +64,7 @@ export class ZulipDedupeStore {
         this.persistenceDirChecked = true;
       }
       const entries = Array.from(this.cache.entries());
-      await fs.writeFile(p, JSON.stringify(entries), "utf8");
+      await writeStateFile(p, JSON.stringify(entries));
       this.dirty = false;
     } catch (err) {
       this.runtime.error?.(

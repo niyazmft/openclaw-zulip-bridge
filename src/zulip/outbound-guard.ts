@@ -27,6 +27,7 @@ import {
   collectKnownSecrets,
   describeLeakedSecrets,
   findLeakedSecrets,
+  redactSecrets,
   type KnownSecret,
 } from "./secret-guard.js";
 
@@ -169,4 +170,25 @@ export function guardChannelActionSend(input: ChannelActionGuardInput): void {
     runtime,
     logger: input.logger,
   });
+}
+
+/**
+ * Redacts known credentials from text that mutates an existing message.
+ *
+ * `sendMessageZulip` refuses a leak, which is right for a new message but wrong
+ * for an edit: refusing leaves the old (possibly leaked) content in place. The
+ * agent `edit` action and the activity trace therefore redact and proceed (#343).
+ */
+export function redactOutboundText(input: {
+  text: string;
+  cfg: unknown;
+  accountId?: string;
+  apiKey?: string;
+  extraSecrets?: KnownSecret[];
+}): { text: string; redacted: number } {
+  const secrets = collectKnownSecrets(input.cfg, [
+    ...accountKnownSecrets(input.accountId, input.apiKey),
+    ...(input.extraSecrets ?? []),
+  ]);
+  return redactSecrets(input.text, secrets);
 }
