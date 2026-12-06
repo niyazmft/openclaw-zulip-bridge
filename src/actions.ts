@@ -104,7 +104,7 @@ export const zulipMessageActions: ChannelMessageActionAdapter = {
     }
 
     if (action === "edit") {
-      return handleEditAction(client, params);
+      return handleEditAction(client, params, accountId ?? account.accountId, cfg);
     }
 
     if (action === "delete") {

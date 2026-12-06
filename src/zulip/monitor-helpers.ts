@@ -97,6 +97,30 @@ export function maskPII(value: string | number | undefined | null): string {
     }
   }
 
+  // Handle IPv4 (e.g. a rejected mediaUrl/baseUrl host): keep the edges.
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(str)) {
+    const parts = str.split(".");
+    return `${parts[0]}.***.***.${parts[3]}`;
+  }
+
+  // Handle IPv6, bare or with a zone/brackets stripped above.
+  if (/^[0-9a-f:]+$/i.test(str) && str.includes(":")) {
+    return str.length > 4 ? `${str.slice(0, 2)}***` : "***";
+  }
+
+  // Handle API-key-shaped tokens (provider keys, GitHub, Slack, AWS, Google).
+  if (
+    /^(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}$/.test(str) ||
+    /^gh[pousr]_[A-Za-z0-9]{16,}$/.test(str) ||
+    /^github_pat_[A-Za-z0-9_]{16,}$/.test(str) ||
+    /^xox[abposr]-[A-Za-z0-9-]{10,}$/.test(str) ||
+    /^AKIA[0-9A-Z]{12,}$/.test(str) ||
+    /^AIza[0-9A-Za-z_-]{20,}$/.test(str) ||
+    /^[A-Za-z0-9_-]{32,}$/.test(str)
+  ) {
+    return `${str.slice(0, 4)}***${str.slice(-2)}`;
+  }
+
   // Handle numeric ID
   if (/^\d+$/.test(str)) {
     if (str.length <= 2) {

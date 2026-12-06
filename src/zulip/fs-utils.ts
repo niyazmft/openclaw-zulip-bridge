@@ -1,5 +1,5 @@
 import { constants as fsConstants } from "node:fs";
-import { open } from "node:fs/promises";
+import { chmod, open } from "node:fs/promises";
 
 /**
  * Reads a local file into a Buffer, refusing symlinks **atomically**.
@@ -35,4 +35,29 @@ export async function readSafeLocalFile(filePath: string): Promise<Buffer> {
   } finally {
     await handle.close().catch(() => undefined);
   }
+}
+
+/**
+ * Writes plugin state with owner-only permissions.
+ *
+ * State files (`zulip_dedupe_*`, `zulip_queue_*`, `zulip_traces_*`) carry message
+ * ids, session keys and reaction user ids, and used to be written with the
+ * process umask (#343). `mode` on `open` only applies when the file is created,
+ * so the explicit `chmod` also tightens a file left by an older version.
+ */
+export async function writeStateFile(
+  filePath: string,
+  content: string | Uint8Array,
+): Promise<void> {
+  const handle = await open(
+    filePath,
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC,
+    0o600,
+  );
+  try {
+    await handle.writeFile(content);
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+  await chmod(filePath, 0o600);
 }

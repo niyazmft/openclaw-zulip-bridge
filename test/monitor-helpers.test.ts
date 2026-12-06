@@ -175,3 +175,28 @@ describe("formatInboundFromLabel", () => {
     });
   });
 });
+
+describe("maskPII hardening (#343)", () => {
+  test("masks IPv4 addresses", () => {
+    assert.strictEqual(maskPII("10.0.0.5"), "10.***.***.5");
+    assert.strictEqual(maskPII("192.168.1.20"), "192.***.***.20");
+    assert.strictEqual(maskPII("169.254.169.254"), "169.***.***.254");
+  });
+
+  test("masks IPv6 addresses", () => {
+    assert.strictEqual(maskPII("::1"), "***", "a 3-character address has nothing safe to keep");
+    assert.strictEqual(maskPII("fe80::1ff:fe23:4567:890a"), "fe***");
+  });
+
+  test("masks API-key-shaped tokens", () => {
+    assert.strictEqual(maskPII("sk-abcdefghijklmnopqrstuvwx"), "sk-a***wx");
+    assert.strictEqual(maskPII("ghp_abcdefghijklmnopqrstuvwxyz"), "ghp_***yz");
+    assert.strictEqual(maskPII("xoxb-123456789012-abcdefghij"), "xoxb***ij");
+    assert.strictEqual(maskPII("AKIAIOSFODNN7EXAMPLE"), "AKIA***LE");
+    assert.strictEqual(maskPII("0123456789abcdef0123456789abcdef"), "0123***ef");
+  });
+
+  test("leaves ordinary words alone", () => {
+    assert.strictEqual(maskPII("general"), "ge***al");
+  });
+});

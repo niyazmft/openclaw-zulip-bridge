@@ -1,5 +1,6 @@
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import fs from "node:fs/promises";
+import { writeStateFile } from "./fs-utils.js";
 import path from "node:path";
 import { resolveZulipStatePath } from "./data-dir.js";
 import { formatZulipLog } from "./monitor-helpers.js";
@@ -258,7 +259,7 @@ export class ZulipQueueManager {
         await fs.mkdir(path.dirname(p), { recursive: true }).catch(() => {});
         this.persistenceDirChecked = true;
       }
-      await fs.writeFile(p, JSON.stringify(metadata), "utf8");
+      await writeStateFile(p, JSON.stringify(metadata));
     } catch (err) {
       this.runtime.error?.(
         formatZulipLog("zulip queue metadata save failed", {

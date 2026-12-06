@@ -131,3 +131,22 @@ test("ZulipDedupeStore: load prunes expired entries", async () => {
 
   assert.equal(await store2.check("msg1", Date.now()), false, "msg1 should have been pruned during load");
 });
+
+// ── #343: state files are owner-only ───────────────────────────────────────
+test("ZulipDedupeStore: the state file is written 0600", async () => {
+  const accountId = `test_mode_${Math.random()}`;
+  const store = new ZulipDedupeStore({
+    accountId,
+    runtime: mockRuntime,
+    ttlMs: 60_000,
+    maxSize: 10,
+  });
+  await store.check("k", Date.now());
+  await store.save();
+  const file = path.join(
+    testDataDir,
+    `zulip_dedupe_${accountId.replace(/[^a-z0-9]/gi, "_")}.json`,
+  );
+  const mode = (await fs.stat(file)).mode & 0o777;
+  assert.equal(mode.toString(8), "600");
+});
