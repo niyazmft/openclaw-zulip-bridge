@@ -42,6 +42,13 @@ import { startSessionArchiveRepair } from "./session-archive-repair.js";
 import { sendMessageZulip } from "./send.js";
 import { decidePolicy, resolveEffectiveAllowlists } from "./policy.js";
 import { resolveDmRecipients } from "./dm-recipients.js";
+import {
+  resolveEngagementConfig,
+  TopicEngagementStore,
+  engagementKey,
+  isBotSender,
+  isStopPhrase,
+} from "./engagement.js";
 import { createSenderRateLimiter } from "./rate-limit.js";
 import { ZulipQueueManager } from "./queue-manager.js";
 import { extractZulipUploadUrls, normalizeZulipEmojiName } from "./uploads.js";
@@ -338,6 +345,18 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
       queueMode: accountSection.queueMode ?? account.config.queueMode,
       queueCap: accountSection.queueCap ?? account.config.queueCap,
     });
+    // Sticky topic engagement (#349): after a mention, follow-ups in that topic
+    // dispatch without a re-mention until an idle TTL. Off by default.
+    const engagementConfig = resolveEngagementConfig({
+      engagementMode: accountSection.engagementMode ?? account.config.engagementMode,
+      engagementScope: accountSection.engagementScope ?? account.config.engagementScope,
+      engagementTtlMinutes:
+        accountSection.engagementTtlMinutes ?? account.config.engagementTtlMinutes,
+      engagementExpiryNotice:
+        accountSection.engagementExpiryNotice ?? account.config.engagementExpiryNotice,
+    });
+    const engagementStore = new TopicEngagementStore();
+
     const queueWaitingReaction = normalizeZulipEmojiName(reactionConfig.onQueued ?? "hourglass");
     const sessionDispatchQueue = new SessionDispatchQueue({
       config: sessionQueueConfig,
@@ -582,6 +601,53 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
           requireMentionOverride: account.config.requireMention,
         });
 
+      // Engagement is evaluated *before* the policy so a stop phrase can end it
+      // even when the mention gate would otherwise drop the message; the
+      // synthetic result only feeds the mention gate and never authorises.
+      const engagementTarget = kind === "dm" ? `user:${senderId}` : `stream:${streamName || streamId}:${topic}`;
+      const engagementTargetKey =
+        kind !== "dm" && engagementConfig.mode === "on"
+          ? engagementKey(engagementConfig.scope, {
+              stream: streamName || String(streamId),
+              topic,
+              senderId,
+            })
+          : "";
+      const botSender = isBotSender(
+        { sender_email: message.sender_email, sender_id: message.sender_id },
+        botEmail,
+        String(botUserId),
+      );
+      const engagedFollowUp =
+        Boolean(engagementTargetKey) &&
+        !botSender &&
+        engagementStore.isEngaged(engagementTargetKey, Date.now());
+      if (engagementConfig.mode === "on") {
+        // Lazy expiry: no background timer, so a quiet topic cannot keep one alive.
+        for (const expired of engagementStore.expire(Date.now())) {
+          if (engagementConfig.expiryNotice) {
+            void sendMessageZulip(
+              expired.target.to,
+              "Stopped following this topic after inactivity.",
+              { accountId: account.accountId, topic: expired.target.topic },
+            ).catch(() => undefined);
+          }
+        }
+        if (
+          engagementTargetKey &&
+          !botSender &&
+          engagedFollowUp &&
+          isStopPhrase(rawText)
+        ) {
+          engagementStore.clear(engagementTargetKey);
+          void sendMessageZulip(engagementTarget, "Stopped following this topic.", {
+            accountId: account.accountId,
+            topic,
+          }).catch(() => undefined);
+          return;
+        }
+      }
+
       const policyResult = decidePolicy({
         kind,
         senderId,
@@ -600,6 +666,7 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
         commandAuthorized,
         oncharTriggered,
         canDetectMention,
+        engagedFollowUp,
       });
 
       if (policyResult.shouldDrop) {
@@ -694,6 +761,15 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
           hasUploads: String(uploadUrls.length > 0),
         });
         return;
+      }
+
+      if (engagementConfig.mode === "on" && engagementTargetKey && !botSender) {
+        engagementStore.engage(
+          engagementTargetKey,
+          { to: engagementTarget, topic, accountId: account.accountId },
+          Date.now(),
+          engagementConfig.ttlMs,
+        );
       }
 
       core.channel.activity.record({

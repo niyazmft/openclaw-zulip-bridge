@@ -290,6 +290,28 @@
           "accounts": {
             "type": "object",
             "additionalProperties": true
+          },
+          "engagementMode": {
+            "type": "string",
+            "enum": [
+              "off",
+              "on"
+            ]
+          },
+          "engagementScope": {
+            "type": "string",
+            "enum": [
+              "topic",
+              "user"
+            ]
+          },
+          "engagementTtlMinutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1440
+          },
+          "engagementExpiryNotice": {
+            "type": "boolean"
           }
         }
       }
@@ -561,6 +583,28 @@
           "accounts": {
             "type": "object",
             "additionalProperties": true
+          },
+          "engagementMode": {
+            "type": "string",
+            "enum": [
+              "off",
+              "on"
+            ]
+          },
+          "engagementScope": {
+            "type": "string",
+            "enum": [
+              "topic",
+              "user"
+            ]
+          },
+          "engagementTtlMinutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1440
+          },
+          "engagementExpiryNotice": {
+            "type": "boolean"
           }
         }
       },
@@ -711,7 +755,7 @@
         },
         "blockStreaming": {
           "label": "Block Streaming",
-          "description": "When true, replies are delivered as completed blocks. When false, plain text from the model streams through as it arrives — useful for models that don't reliably tool-call."
+          "description": "When true, replies are delivered as completed blocks. When false, plain text from the model streams through as it arrives \u2014 useful for models that don't reliably tool-call."
         },
         "autoSendOnMissingTool": {
           "label": "Auto-send on missing tool call",

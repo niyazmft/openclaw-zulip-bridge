@@ -65,6 +65,22 @@ export const zulipChannelConfigUiHints = {
     label: "History max characters",
     help: "Hard cap on the rendered history block, in characters, so a busy topic cannot blow up the context window. Clamped to 200-20000. Default: 4000.",
   },
+  engagementMode: {
+    label: "Sticky topic engagement",
+    help: 'After a mention, keep answering follow-ups in that topic without a fresh @mention until an idle timeout expires. Clears the mention gate only: allowlists, the command gate and the per-sender rate limit still apply, and a bot message never engages a topic. "off" (default) or "on".',
+  },
+  engagementScope: {
+    label: "Engagement scope",
+    help: 'What stays engaged after a mention: "topic" (default) — the whole conversation; "user" — the same person across topics.',
+  },
+  engagementTtlMinutes: {
+    label: "Engagement idle timeout (minutes)",
+    help: "How long a topic stays engaged without traffic before a re-mention is required again. Clamped to 1-1440. Default: 30.",
+  },
+  engagementExpiryNotice: {
+    label: "Engagement expiry notice",
+    help: "Post a short line when a sticky engagement window expires, so the room knows the bot stopped following the topic. Default: on.",
+  },
   renderRefs: {
     label: "Actionable refs (validated links)",
     help: "Let the agent emit [[zulip_ref: <github url> | <label>]] markers; the plugin validates each ref against the GitHub API and renders it as a clickable link. Unconfirmed refs render as plain text and the reply still sends. Validation is unauthenticated (public refs only, GitHub's 60 req/hour/IP limit) and sends no credentials. Default: disabled.",
