@@ -68,6 +68,10 @@ const ZulipAccountSchema = z.object({
   reactionTriggerAnyMessage: z.boolean().optional(),
   queueMode: z.enum(["off", "followup"]).optional(),
   queueCap: z.number().int().min(1).max(500).optional(),
+  engagementMode: z.enum(["off", "on"]).optional(),
+  engagementScope: z.enum(["topic", "user"]).optional(),
+  engagementTtlMinutes: z.number().int().min(1).max(1440).optional(),
+  engagementExpiryNotice: z.boolean().optional(),
 });
 
 const ZulipConfigSchema = buildCatchallMultiAccountChannelSchema(

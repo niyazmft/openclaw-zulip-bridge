@@ -214,6 +214,21 @@ export type ZulipAccountConfig = {
   /** Hard cap on the rendered history block in characters (default 4000, clamp 200–20000). */
   historyMaxChars?: number;
   /**
+   * Sticky topic engagement (#349).
+   *
+   * After a mention, later messages in the engaged topic (or from the same
+   * person, per scope) dispatch without a re-mention until an idle TTL.
+   * Clears the mention gate only — allowlists, the command gate and the
+   * per-sender rate limit still apply. Default: off.
+   */
+  engagementMode?: "off" | "on";
+  /** What stays engaged: the topic (default) or the sender. */
+  engagementScope?: "topic" | "user";
+  /** Idle TTL in minutes (default 30, clamp 1–1440). */
+  engagementTtlMinutes?: number;
+  /** Post a short notice when an engagement window expires (default true). */
+  engagementExpiryNotice?: boolean;
+  /**
    * Actionable refs in replies (#295).
    *
    * When enabled, the agent can emit `[[zulip_ref: <github url> | <label>]]`

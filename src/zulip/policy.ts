@@ -16,6 +16,8 @@ export interface PolicyContext {
   commandAuthorized: boolean;
   oncharTriggered: boolean;
   canDetectMention: boolean;
+  /** A follow-up in an engaged topic: clears the *mention* gate only (#349). */
+  engagedFollowUp?: boolean;
 }
 
 /**
@@ -62,7 +64,10 @@ export function decidePolicy(ctx: PolicyContext): PolicyResult {
     // Mention gating for channels
     if (ctx.shouldRequireMention && ctx.canDetectMention) {
       const effectiveWasMentioned =
-        ctx.wasMentioned || (ctx.isControlCommand && ctx.commandAuthorized) || ctx.oncharTriggered;
+        ctx.wasMentioned ||
+        ctx.engagedFollowUp === true ||
+        (ctx.isControlCommand && ctx.commandAuthorized) ||
+        ctx.oncharTriggered;
       if (!effectiveWasMentioned) {
         return { shouldDrop: true, reason: "mention required" };
       }

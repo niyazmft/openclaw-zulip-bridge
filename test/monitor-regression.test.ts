@@ -44,3 +44,14 @@ test("monitor regression: a silent run marks ⚠️ and says so (#345)", async (
   assert.match(source, /if \(dispatchError \|\| silentRun\)/);
   assert.match(source, /dispatchOutcome\?\.deliveredAny/);
 });
+
+test("monitor regression: engagement is consulted before the policy gate (#349)", async () => {
+  const source = await fs.readFile(monitorPath, "utf8");
+  assert.match(source, /resolveEngagementConfig\(/);
+  assert.match(source, /engagedFollowUp/);
+  assert.match(source, /isBotSender\(/);
+  assert.match(source, /isStopPhrase\(/);
+  assert.match(source, /TopicEngagementStore/);
+  // The bot must never engage a topic.
+  assert.match(source, /engagementTargetKey && !botSender/);
+});

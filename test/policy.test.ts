@@ -332,3 +332,49 @@ test("resolveEffectiveAllowlists de-duplicates and preserves order", () => {
   });
   assert.deepEqual(merged.allowFrom, ["a@example.com", "b@example.com", "c@example.com"]);
 });
+
+// ── #349: engagement clears the mention gate only ──────────────────────────
+const groupCtx = (overrides: Record<string, unknown> = {}) => ({
+  kind: "channel" as const,
+  senderId: "alice@example.com",
+  senderName: "Alice",
+  dmPolicy: "pairing",
+  groupPolicy: "open",
+  senderAllowedForCommands: false,
+  groupAllowedForCommands: false,
+  effectiveGroupAllowFromLength: 0,
+  shouldRequireMention: true,
+  wasMentioned: false,
+  isControlCommand: false,
+  commandAuthorized: false,
+  oncharTriggered: false,
+  canDetectMention: true,
+  ...overrides,
+});
+
+test("a non-mentioned message in a channel needs a mention", () => {
+  const result = decidePolicy(groupCtx());
+  assert.equal(result.shouldDrop, true);
+  assert.equal(result.reason, "mention required");
+});
+
+test("an engaged follow-up clears the mention gate", () => {
+  const result = decidePolicy(groupCtx({ engagedFollowUp: true }));
+  assert.equal(result.shouldDrop, false);
+});
+
+test("engagement does not bypass the allowlist or the command gate", () => {
+  const allowlisted = decidePolicy(
+    groupCtx({
+      groupPolicy: "allowlist",
+      effectiveGroupAllowFromLength: 1,
+      engagedFollowUp: true,
+    }),
+  );
+  assert.equal(allowlisted.shouldDrop, true, "not in groupAllowFrom still drops");
+
+  const command = decidePolicy(
+    groupCtx({ isControlCommand: true, engagedFollowUp: true }),
+  );
+  assert.equal(command.shouldDrop, true, "an unauthorised control command still drops");
+});
