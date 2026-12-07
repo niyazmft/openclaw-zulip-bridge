@@ -77,6 +77,10 @@ export const zulipChannelConfigUiHints = {
     label: "Engagement idle timeout (minutes)",
     help: "How long a topic stays engaged without traffic before a re-mention is required again. Clamped to 1-1440. Default: 30.",
   },
+  softGate: {
+    label: "Soft gate",
+    help: "Dispatch every monitored stream message, marking the ones that do not address the bot as observed traffic so it can stay silent. The marker rides the agent body only (never a command body); allowlists, the command gate and the rate limit still apply. Off by default.",
+  },
   engagementExpiryNotice: {
     label: "Engagement expiry notice",
     help: "Post a short line when a sticky engagement window expires, so the room knows the bot stopped following the topic. Default: on.",

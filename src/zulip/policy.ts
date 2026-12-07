@@ -18,6 +18,8 @@ export interface PolicyContext {
   canDetectMention: boolean;
   /** A follow-up in an engaged topic: clears the *mention* gate only (#349). */
   engagedFollowUp?: boolean;
+  /** Dispatch unaddressed stream traffic marked as observed instead of dropping (#350). */
+  softGate?: boolean;
 }
 
 /**
@@ -27,7 +29,13 @@ export interface PolicyResult {
   shouldDrop: boolean;
   reason?: string;
   shouldPair?: boolean;
+  /** Soft gate: dispatched, but not addressed to the bot (#350). */
+  observed?: boolean;
 }
+
+/** Prefixed to the agent-facing body for observed, unaddressed traffic (#350). */
+export const SOFT_GATE_MARKER =
+  "[Not addressed to you — observed stream traffic; answer only if it plainly needs you]";
 
 /**
  * Decides whether a message should be processed based on the current policy configuration.
@@ -61,16 +69,25 @@ export function decidePolicy(ctx: PolicyContext): PolicyResult {
       return { shouldDrop: true, reason: "control command (unauthorized)" };
     }
 
-    // Mention gating for channels
-    if (ctx.shouldRequireMention && ctx.canDetectMention) {
-      const effectiveWasMentioned =
-        ctx.wasMentioned ||
-        ctx.engagedFollowUp === true ||
-        (ctx.isControlCommand && ctx.commandAuthorized) ||
-        ctx.oncharTriggered;
-      if (!effectiveWasMentioned) {
-        return { shouldDrop: true, reason: "mention required" };
-      }
+    // Mention gating for channels. Soft gate (#350) turns an unaddressed
+    // message into *observed* traffic instead of a drop: the run still happens,
+    // marked so the agent can stay silent, and every gate above already ran.
+    // It is a dispatch decision, never an authorisation bypass.
+    const effectiveWasMentioned =
+      ctx.wasMentioned ||
+      ctx.engagedFollowUp === true ||
+      (ctx.isControlCommand && ctx.commandAuthorized) ||
+      ctx.oncharTriggered;
+    if (
+      ctx.shouldRequireMention &&
+      ctx.canDetectMention &&
+      !effectiveWasMentioned &&
+      !ctx.softGate
+    ) {
+      return { shouldDrop: true, reason: "mention required" };
+    }
+    if (ctx.softGate && !effectiveWasMentioned) {
+      return { shouldDrop: false, observed: true };
     }
   }
 

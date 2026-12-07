@@ -228,6 +228,8 @@ export type ZulipAccountConfig = {
   engagementTtlMinutes?: number;
   /** Post a short notice when an engagement window expires (default true). */
   engagementExpiryNotice?: boolean;
+  /** Dispatch observed stream traffic marked as not addressed to the bot (#350). */
+  softGate?: boolean;
   /**
    * Actionable refs in replies (#295).
    *

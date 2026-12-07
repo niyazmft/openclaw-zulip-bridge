@@ -30,6 +30,7 @@ export type ResolvedZulipAccount = {
   streams?: string[];
   autoSendOnMissingTool?: boolean;
   showThinkingPlaceholder?: boolean;
+  softGate?: boolean;
   dmSessionTurnLimit?: number;
   enableSessionRecovery?: boolean;
   maxMessagesPerMinute?: number;
@@ -227,6 +228,7 @@ export function resolveZulipAccount(params: {
     streams: merged.streams,
     autoSendOnMissingTool: merged.autoSendOnMissingTool,
     showThinkingPlaceholder: merged.showThinkingPlaceholder,
+    softGate: merged.softGate,
     dmSessionTurnLimit: merged.dmSessionTurnLimit,
     enableSessionRecovery: merged.enableSessionRecovery,
     maxMessagesPerMinute: merged.maxMessagesPerMinute,

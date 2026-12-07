@@ -312,6 +312,9 @@
           },
           "engagementExpiryNotice": {
             "type": "boolean"
+          },
+          "softGate": {
+            "type": "boolean"
           }
         }
       }
@@ -604,6 +607,9 @@
             "maximum": 1440
           },
           "engagementExpiryNotice": {
+            "type": "boolean"
+          },
+          "softGate": {
             "type": "boolean"
           }
         }

@@ -72,6 +72,7 @@ const ZulipAccountSchema = z.object({
   engagementScope: z.enum(["topic", "user"]).optional(),
   engagementTtlMinutes: z.number().int().min(1).max(1440).optional(),
   engagementExpiryNotice: z.boolean().optional(),
+  softGate: z.boolean().optional(),
 });
 
 const ZulipConfigSchema = buildCatchallMultiAccountChannelSchema(
