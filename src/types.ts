@@ -32,6 +32,8 @@ export type ZulipAccountConfig = {
    * - "onchar": respond when a trigger character prefixes the message
    */
   chatmode?: ZulipChatMode;
+  /** Per-stream trigger overrides, case-insensitive on stream name (#351). */
+  streamOverrides?: Record<string, { chatmode?: ZulipChatMode }>;
   /** Prefix characters that trigger onchar mode (default: [">", "!"]). */
   oncharPrefixes?: string[];
   /** Require @mention to respond in channels. Default: true. */

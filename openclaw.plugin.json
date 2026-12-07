@@ -315,6 +315,23 @@
           },
           "softGate": {
             "type": "boolean"
+          },
+          "streamOverrides": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "chatmode": {
+                  "type": "string",
+                  "enum": [
+                    "oncall",
+                    "onmessage",
+                    "onchar"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
           }
         }
       }
@@ -611,6 +628,23 @@
           },
           "softGate": {
             "type": "boolean"
+          },
+          "streamOverrides": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "chatmode": {
+                  "type": "string",
+                  "enum": [
+                    "oncall",
+                    "onmessage",
+                    "onchar"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
           }
         }
       },

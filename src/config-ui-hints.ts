@@ -65,6 +65,10 @@ export const zulipChannelConfigUiHints = {
     label: "History max characters",
     help: "Hard cap on the rendered history block, in characters, so a busy topic cannot blow up the context window. Clamped to 200-20000. Default: 4000.",
   },
+  streamOverrides: {
+    label: "Per-stream chatmode overrides",
+    help: 'Map a stream name to {"chatmode": "oncall" | "onmessage" | "onchar"} to change the trigger for that stream only. Matching is case-insensitive; the allowlists, group policy, command gate and rate limit still apply. Malformed entries are ignored and logged.',
+  },
   engagementMode: {
     label: "Sticky topic engagement",
     help: 'After a mention, keep answering follow-ups in that topic without a fresh @mention until an idle timeout expires. Clears the mention gate only: allowlists, the command gate and the per-sender rate limit still apply, and a bot message never engages a topic. "off" (default) or "on".',

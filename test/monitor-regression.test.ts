@@ -45,6 +45,14 @@ test("monitor regression: a silent run marks ⚠️ and says so (#345)", async (
   assert.match(source, /dispatchOutcome\?\.deliveredAny/);
 });
 
+test("monitor regression: a per-stream chatmode override changes only the trigger (#351)", async () => {
+  const monitorSource = await fs.readFile(monitorPath, "utf8");
+  assert.match(monitorSource, /resolveStreamOverrides\(account\.config\.streamOverrides/);
+  assert.match(monitorSource, /overrideChatmode !== "onmessage"/);
+  // Policy/allowlist decisions must still come from decidePolicy, not the override.
+  assert.match(monitorSource, /decidePolicy\(\{/);
+});
+
 test("monitor regression: soft gate marks the agent body, never a command body (#350)", async () => {
   const monitorSource = await fs.readFile(monitorPath, "utf8");
   assert.match(monitorSource, /softGate: account\.config\.softGate === true/);

@@ -24,6 +24,12 @@ const ZulipAccountSchema = z.object({
   streams: z.array(z.string()).optional(),
   streaming: z.boolean().optional(),
   chatmode: z.enum(["oncall", "onmessage", "onchar"]).optional(),
+  streamOverrides: z
+    .record(
+      z.string(),
+      z.object({ chatmode: z.enum(["oncall", "onmessage", "onchar"]).optional() }),
+    )
+    .optional(),
   oncharPrefixes: z.array(z.string()).optional(),
   requireMention: z.boolean().optional(),
   dmPolicy: DmPolicySchema.optional(),
