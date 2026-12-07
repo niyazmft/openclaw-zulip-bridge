@@ -378,3 +378,34 @@ test("engagement does not bypass the allowlist or the command gate", () => {
   );
   assert.equal(command.shouldDrop, true, "an unauthorised control command still drops");
 });
+
+test("soft gate dispatches an unmentioned message as observed traffic", () => {
+  const result = decidePolicy(groupCtx({ softGate: true }));
+  assert.equal(result.shouldDrop, false, "observed traffic is dispatched, not dropped");
+  assert.equal(result.observed, true);
+});
+
+test("soft gate does not mark an addressed message", () => {
+  const mentioned = decidePolicy(groupCtx({ softGate: true, wasMentioned: true }));
+  assert.equal(mentioned.shouldDrop, false);
+  assert.notEqual(mentioned.observed, true);
+
+  const engaged = decidePolicy(groupCtx({ softGate: true, engagedFollowUp: true }));
+  assert.notEqual(engaged.observed, true);
+});
+
+test("soft gate is a dispatch decision, never an authorisation bypass", () => {
+  const allowlisted = decidePolicy(
+    groupCtx({
+      softGate: true,
+      groupPolicy: "allowlist",
+      effectiveGroupAllowFromLength: 1,
+    }),
+  );
+  assert.equal(allowlisted.shouldDrop, true, "not in groupAllowFrom still drops");
+
+  const command = decidePolicy(
+    groupCtx({ softGate: true, isControlCommand: true }),
+  );
+  assert.equal(command.shouldDrop, true, "an unauthorised control command still drops");
+});

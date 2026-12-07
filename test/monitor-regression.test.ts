@@ -45,6 +45,15 @@ test("monitor regression: a silent run marks ⚠️ and says so (#345)", async (
   assert.match(source, /dispatchOutcome\?\.deliveredAny/);
 });
 
+test("monitor regression: soft gate marks the agent body, never a command body (#350)", async () => {
+  const monitorSource = await fs.readFile(monitorPath, "utf8");
+  assert.match(monitorSource, /softGate: account\.config\.softGate === true/);
+  assert.match(monitorSource, /if \(policyResult\.observed\) \{/);
+  assert.match(monitorSource, /agentBody = `\$\{SOFT_GATE_MARKER\}/);
+  // CommandBody/RawBody must stay the sender's text.
+  assert.doesNotMatch(monitorSource, /CommandBody: .*SOFT_GATE_MARKER/);
+});
+
 test("monitor regression: engagement is consulted before the policy gate (#349)", async () => {
   const source = await fs.readFile(monitorPath, "utf8");
   assert.match(source, /resolveEngagementConfig\(/);

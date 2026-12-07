@@ -40,7 +40,7 @@ import { ZulipDedupeStore } from "./dedupe-store.js";
 import { readAllowFromStore } from "./allowlist-store.js";
 import { startSessionArchiveRepair } from "./session-archive-repair.js";
 import { sendMessageZulip } from "./send.js";
-import { decidePolicy, resolveEffectiveAllowlists } from "./policy.js";
+import { decidePolicy, resolveEffectiveAllowlists, SOFT_GATE_MARKER } from "./policy.js";
 import { resolveDmRecipients } from "./dm-recipients.js";
 import {
   resolveEngagementConfig,
@@ -667,6 +667,7 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
         oncharTriggered,
         canDetectMention,
         engagedFollowUp,
+        softGate: account.config.softGate === true,
       });
 
       if (policyResult.shouldDrop) {
@@ -901,6 +902,17 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
             mode: historyContextConfig.mode,
           });
         }
+      }
+
+      // Soft gate (#350): the run is dispatched, but the message did not
+      // address the bot. Mark the agent-facing body only — CommandBody and
+      // RawBody stay the sender's text, so commands are unaffected.
+      if (policyResult.observed) {
+        agentBody = `${SOFT_GATE_MARKER}\n\n${agentBody}`;
+        logger?.info?.("zulip soft gate: observed stream traffic", {
+          accountId: account.accountId,
+          messageId,
+        });
       }
 
       // A group DM is one conversation: address every member, not just the
