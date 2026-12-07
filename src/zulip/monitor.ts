@@ -41,6 +41,7 @@ import { readAllowFromStore } from "./allowlist-store.js";
 import { startSessionArchiveRepair } from "./session-archive-repair.js";
 import { sendMessageZulip } from "./send.js";
 import { decidePolicy, resolveEffectiveAllowlists, SOFT_GATE_MARKER } from "./policy.js";
+import { resolveStreamChatmode, resolveStreamOverrides } from "./stream-overrides.js";
 import { resolveDmRecipients } from "./dm-recipients.js";
 import {
   resolveEngagementConfig,
@@ -181,6 +182,9 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
 
     const oncharPrefixes = resolveOncharPrefixes(account.oncharPrefixes);
     const oncharEnabled = account.chatmode === "onchar";
+    const streamOverrides = resolveStreamOverrides(account.config.streamOverrides, (warning) =>
+      logger?.warn?.(warning, { accountId: account.accountId }),
+    );
 
     logger?.info?.("loadConfig result", {
       zulipAccountIds: Object.keys(cfg?.channels?.zulip?.accounts || {}),
@@ -521,7 +525,10 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
 
       const uploadUrls = extractZulipUploadUrls(message.content ?? "", baseUrl);
 
-      const oncharTriggered = oncharEnabled && oncharResult.triggered;
+      const overrideChatmode =
+        kind === "dm" ? undefined : resolveStreamChatmode(streamOverrides, streamName, undefined);
+      const effectiveOncharEnabled = (overrideChatmode ?? account.chatmode) === "onchar";
+      const oncharTriggered = effectiveOncharEnabled && oncharResult.triggered;
 
       const wasMentioned =
         !isDM &&
@@ -591,15 +598,20 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
           ? dmPolicy === "open" || senderAllowedForCommands
           : commandGate.commandAuthorized;
 
+      // A per-stream override changes the trigger for that stream only (#351):
+      // onmessage answers everything, oncall/onchar keep the mention requirement.
+      // Every authorisation gate still runs against the effective policy below.
       const shouldRequireMention =
         kind !== "dm" &&
-        core.channel.groups.resolveRequireMention({
-          cfg,
-          channel: "zulip",
-          accountId: account.accountId,
-          groupId: channelId,
-          requireMentionOverride: account.config.requireMention,
-        });
+        (overrideChatmode
+          ? overrideChatmode !== "onmessage"
+          : core.channel.groups.resolveRequireMention({
+              cfg,
+              channel: "zulip",
+              accountId: account.accountId,
+              groupId: channelId,
+              requireMentionOverride: account.config.requireMention,
+            }));
 
       // Engagement is evaluated *before* the policy so a stop phrase can end it
       // even when the mention gate would otherwise drop the message; the
@@ -732,7 +744,7 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
         return;
       }
 
-      if (!isReactionTrigger && oncharEnabled && !oncharTriggered && !wasMentioned && !isControlCommand) {
+      if (!isReactionTrigger && effectiveOncharEnabled && !oncharTriggered && !wasMentioned && !isControlCommand) {
         auditInboundDrop("onchar-gate", { messageId, isDM: String(isDM) });
         return;
       }

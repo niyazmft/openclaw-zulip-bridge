@@ -21,6 +21,7 @@ export type ResolvedZulipAccount = {
   config: ZulipAccountConfig;
   enableAdminActions?: boolean;
   chatmode?: ZulipChatMode;
+  streamOverrides?: Record<string, { chatmode?: ZulipChatMode }>;
   oncharPrefixes?: string[];
   requireMention?: boolean;
   textChunkLimit?: number;
@@ -219,6 +220,7 @@ export function resolveZulipAccount(params: {
     config: merged,
     enableAdminActions: merged.enableAdminActions,
     chatmode: merged.chatmode,
+    streamOverrides: merged.streamOverrides,
     oncharPrefixes: merged.oncharPrefixes,
     requireMention,
     textChunkLimit: merged.textChunkLimit,
