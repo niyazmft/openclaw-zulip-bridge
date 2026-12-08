@@ -33,6 +33,19 @@ import {
 export const TOOL_TRACE_HOOK_NAME = "after_tool_call";
 /** Relevance filter as a registration option — never mirror the whole tool log. */
 export const TOOL_TRACE_MATCHER = ["exec"];
+
+/**
+ * Resolves the configured matcher (#352): a comma/space-separated list, e.g.
+ * `exec,read` or `!exec` to exclude. Empty falls back to the default `exec`,
+ * and the relevance filter is never removed entirely.
+ */
+export function resolveToolTraceMatcher(raw?: string): string[] {
+  const tokens = (raw ?? "")
+    .split(/[\s,]+/)
+    .map((token) => token.trim())
+    .filter(Boolean);
+  return tokens.length > 0 ? tokens : [...TOOL_TRACE_MATCHER];
+}
 export const TOOL_TRACE_TIMEOUT_MS = 2000;
 export const TOOL_TRACE_REGISTRATION_ID = "zulip-activity-trace-exec";
 
@@ -159,6 +172,8 @@ export function resetToolTraceHooksRegistration(): void {
 export type RegisterToolTraceOpts = {
   handler?: (event?: ToolTraceHookEvent, ctx?: ToolTraceHookContext) => void;
   log?: TraceLogger;
+  /** Resolved relevance filter (#352); defaults to `["exec"]`. */
+  matcher?: string[];
 };
 
 /**
@@ -188,16 +203,18 @@ export function registerToolCallTraceHooks(
   ) => void;
 
   const handler = opts.handler ?? createToolCallTraceHandler({ log });
+  const matcher =
+    opts.matcher && opts.matcher.length > 0 ? opts.matcher : TOOL_TRACE_MATCHER;
   // The relevance filter is mandatory: registering without it would mirror the
   // entire tool log into the topic, which is exactly what this epic avoids.
   const attempts: Array<Record<string, unknown>> = [
     {
-      matcher: TOOL_TRACE_MATCHER,
+      matcher,
       timeoutMs: TOOL_TRACE_TIMEOUT_MS,
       registrationId: TOOL_TRACE_REGISTRATION_ID,
     },
-    { matcher: TOOL_TRACE_MATCHER, timeoutMs: TOOL_TRACE_TIMEOUT_MS },
-    { matcher: TOOL_TRACE_MATCHER },
+    { matcher, timeoutMs: TOOL_TRACE_TIMEOUT_MS },
+    { matcher },
   ];
 
   let lastError: unknown;
@@ -207,7 +224,7 @@ export function registerToolCallTraceHooks(
       toolTraceHooksRegistered = true;
       log?.info?.("zulip tool-trace hooks registered", {
         hook: TOOL_TRACE_HOOK_NAME,
-        matcher: TOOL_TRACE_MATCHER,
+        matcher,
       });
       return true;
     } catch (err) {

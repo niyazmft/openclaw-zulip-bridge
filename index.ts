@@ -1,7 +1,10 @@
 import { defineChannelPluginEntry } from "openclaw/plugin-sdk/channel-core";
 import { zulipPlugin } from "./src/channel.js";
 import { setZulipRuntime } from "./src/runtime.js";
-import { registerToolCallTraceHooks } from "./src/zulip/tool-trace.js";
+import {
+  registerToolCallTraceHooks,
+  resolveToolTraceMatcher,
+} from "./src/zulip/tool-trace.js";
 export { zulipPlugin } from "./src/channel.js";
 export { setZulipRuntime } from "./src/runtime.js";
 
@@ -38,6 +41,10 @@ export default defineChannelPluginEntry({
     // also in tool-discovery mode, and older/other runtimes may not expose the
     // hook surface at all. Failure degrades to the #301 run-boundary trace.
     registerToolCallTraceHooks(api, {
+      matcher: resolveToolTraceMatcher(
+        (api as { config?: { channels?: { zulip?: { traceToolMatcher?: string } } } }).config
+          ?.channels?.zulip?.traceToolMatcher,
+      ),
       log: {
         info: (message, meta) => logger.info?.(message, meta),
         warn: (message, meta) => logger.warn?.(message, meta),

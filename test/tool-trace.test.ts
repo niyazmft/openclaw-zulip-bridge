@@ -250,3 +250,17 @@ test("trace edits redact known host credentials before they reach Zulip", async 
   assert.match(requests[0].body, /redacted/);
   assert.deepEqual(warnings, ["zulip activity trace redacted credentials"]);
 });
+
+import { resolveToolTraceMatcher } from "../src/zulip/tool-trace.ts";
+
+test("resolveToolTraceMatcher: defaults to exec, and is never empty (#352)", () => {
+  assert.deepEqual(resolveToolTraceMatcher(), ["exec"]);
+  assert.deepEqual(resolveToolTraceMatcher("   "), ["exec"]);
+  assert.deepEqual(resolveToolTraceMatcher(",,,"), ["exec"]);
+});
+
+test("resolveToolTraceMatcher: accepts a comma/space list and exclusions (#352)", () => {
+  assert.deepEqual(resolveToolTraceMatcher("exec,read"), ["exec", "read"]);
+  assert.deepEqual(resolveToolTraceMatcher("exec read  write"), ["exec", "read", "write"]);
+  assert.deepEqual(resolveToolTraceMatcher("!exec"), ["!exec"]);
+});

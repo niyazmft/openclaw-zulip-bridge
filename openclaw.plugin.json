@@ -332,6 +332,15 @@
               },
               "additionalProperties": false
             }
+          },
+          "traceToolMatcher": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "traceMaxContent": {
+            "type": "integer",
+            "minimum": 500,
+            "maximum": 20000
           }
         }
       }
@@ -645,6 +654,15 @@
               },
               "additionalProperties": false
             }
+          },
+          "traceToolMatcher": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "traceMaxContent": {
+            "type": "integer",
+            "minimum": 500,
+            "maximum": 20000
           }
         }
       },

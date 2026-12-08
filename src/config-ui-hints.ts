@@ -49,6 +49,14 @@ export const zulipChannelConfigUiHints = {
     label: "Trace max edits per second",
     help: "Hard ceiling on trace edits per second, in addition to the coalescing window, so no configuration can flood the Zulip API. Clamped to 0.1-50. Default: 2.",
   },
+  traceToolMatcher: {
+    label: "Trace tool matcher",
+    help: "Tool names the activity-trace hook watches, comma- or space-separated (e.g. exec,read). A leading ! excludes a tool. Empty keeps the default exec. This is a relevance filter, never a mirror of the whole tool log.",
+  },
+  traceMaxContent: {
+    label: "Trace board max characters",
+    help: "Hard cap on the rendered status board so it stays a compact summary rather than an archive. Clamped to 500-20000. Default: 3500.",
+  },
   historyContext: {
     label: "History-aware context",
     help: 'Harvest bounded past stream/topic history into the agent\'s context so it can answer "have we seen this before?" with real evidence. "off" (default), "on-demand" (only when the message looks like such a question), or "always" (every stream message). Each harvest costs one Zulip round-trip and context budget.',

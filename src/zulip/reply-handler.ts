@@ -92,6 +92,8 @@ export async function dispatchZulipReply(params: {
   traceManager?: ActivityTraceManager;
   /** Human label for the work item shown in the trace header. */
   traceTitle?: string;
+  /** One `context:` line describing the turn's harvested context (#352). */
+  contextLine?: string;
   /** Monitor abort signal, so a cancelled run finalizes its trace. */
   abortSignal?: AbortSignal;
   /**
@@ -176,6 +178,7 @@ export async function dispatchZulipReply(params: {
     maxMessageLength,
     traceManager,
     traceTitle,
+    contextLine,
     abortSignal,
     isCommandTurn,
     onDeliverSkipped,
@@ -463,6 +466,7 @@ export async function dispatchZulipReply(params: {
         title: traceTitle ?? (isDM ? "direct message" : topic ?? "work item"),
         target: { to, topic, accountId: account.accountId },
         sessionKey: ctxPayload?.SessionKey ?? route?.sessionKey ?? route?.mainSessionKey,
+        contextLine,
       });
     } catch (err) {
       logVerboseMessage(`zulip activity trace start failed: ${String(err)}`);

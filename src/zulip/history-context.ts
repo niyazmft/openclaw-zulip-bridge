@@ -214,6 +214,32 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined>
  * Never throws: on timeout or error it logs and returns `undefined` so the
  * dispatch proceeds without history.
  */
+export type HistoryHarvestOutcome = "off" | "ok" | "empty" | "timed out" | "failed";
+
+/** What one harvest produced (#352): the block plus why it is what it is. */
+export type HistoryHarvest = {
+  text?: string;
+  chars: number;
+  messages: number;
+  outcome: HistoryHarvestOutcome;
+};
+
+/** One board line describing the context the turn carried (#352). */
+export function harvestContextLine(harvest: HistoryHarvest): string {
+  switch (harvest.outcome) {
+    case "off":
+      return "context: history off";
+    case "timed out":
+      return "context: history timed out";
+    case "failed":
+      return "context: history failed";
+    case "empty":
+      return "context: history empty";
+    default:
+      return `context: history ${harvest.chars.toLocaleString()} chars (${harvest.messages} msgs)`;
+  }
+}
+
 export async function harvestTopicHistory(params: {
   client: ZulipClient;
   stream: string;
@@ -228,9 +254,9 @@ export async function harvestTopicHistory(params: {
     client: ZulipClient,
     params: { stream: string; topic?: string; limit?: number },
   ) => Promise<ZulipMessage[]>;
-}): Promise<string | undefined> {
+}): Promise<HistoryHarvest> {
   const { config } = params;
-  if (config.mode === "off") return undefined;
+  if (config.mode === "off") return { chars: 0, messages: 0, outcome: "off" };
 
   const log = params.log ?? (() => {});
   const fetchMessages = params.fetchMessages ?? fetchZulipMessages;
@@ -245,9 +271,9 @@ export async function harvestTopicHistory(params: {
     );
     if (!messages) {
       log("zulip history harvest timed out");
-      return undefined;
+      return { chars: 0, messages: 0, outcome: "timed out" };
     }
-    return formatHistoryContext({
+    const text = formatHistoryContext({
       messages,
       stream: params.stream,
       topic: params.topic,
@@ -255,8 +281,18 @@ export async function harvestTopicHistory(params: {
       currentMessageId: params.currentMessageId,
       nowMs: params.nowMs,
     });
+    if (!text) {
+      return { chars: 0, messages: 0, outcome: "empty" };
+    }
+    // The block is header + one line per message + footer.
+    return {
+      text,
+      chars: text.length,
+      messages: Math.max(0, text.split("\n").length - 2),
+      outcome: "ok",
+    };
   } catch (err) {
     log(`zulip history harvest failed: ${String(err)}`);
-    return undefined;
+    return { chars: 0, messages: 0, outcome: "failed" };
   }
 }

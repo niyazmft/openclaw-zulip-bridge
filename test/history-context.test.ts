@@ -7,6 +7,7 @@ import {
   DEFAULT_HISTORY_WINDOW_HOURS,
   formatHistoryContext,
   harvestTopicHistory,
+  harvestContextLine,
   resolveHistoryContextConfig,
   shouldHarvestHistory,
   type HistoryContextConfig,
@@ -246,7 +247,8 @@ test("harvestTopicHistory: mode off performs no fetch", async () => {
       return [];
     },
   });
-  assert.equal(result, undefined);
+  assert.equal(result.outcome, "off");
+  assert.equal(result.text, undefined);
   assert.equal(called, false);
 });
 
@@ -268,10 +270,13 @@ test("harvestTopicHistory: returns a bounded block from fetched messages", async
       ];
     },
   });
-  assert.ok(result);
-  assert.match(result!, /prior answer/);
-  assert.match(result!, /original report/);
-  assert.doesNotMatch(result!, /the current message/);
+  assert.equal(result.outcome, "ok");
+  assert.ok(result.text);
+  assert.match(result.text, /prior answer/);
+  assert.match(result.text, /original report/);
+  assert.doesNotMatch(result.text, /the current message/);
+  assert.ok(result.chars > 0);
+  assert.equal(result.messages, 2);
   assert.equal(seenLimits.length, 1);
   assert.ok(seenLimits[0] >= 2);
 });
@@ -289,7 +294,7 @@ test("harvestTopicHistory: a failing fetch is logged and dropped", async () => {
       throw new Error("zulip 500");
     },
   });
-  assert.equal(result, undefined);
+  assert.equal(result.outcome, "failed");
   assert.equal(logs.length, 1);
   assert.match(logs[0], /history harvest failed/);
 });
@@ -307,7 +312,18 @@ test("harvestTopicHistory: a slow fetch times out instead of stalling the reply"
     log: (m) => logs.push(m),
     fetchMessages: () => new Promise<ZulipMessage[]>(() => {}),
   });
-  assert.equal(result, undefined);
+  assert.equal(result.outcome, "timed out");
   assert.ok(Date.now() - started < 2000, "should return promptly on timeout");
   assert.match(logs.join(" "), /timed out/);
+});
+
+test("harvestContextLine: distinguishes ok, empty, timed out and failed (#352)", () => {
+  assert.equal(
+    harvestContextLine({ chars: 1204, messages: 3, outcome: "ok" }),
+    "context: history 1,204 chars (3 msgs)",
+  );
+  assert.equal(harvestContextLine({ chars: 0, messages: 0, outcome: "empty" }), "context: history empty");
+  assert.equal(harvestContextLine({ chars: 0, messages: 0, outcome: "timed out" }), "context: history timed out");
+  assert.equal(harvestContextLine({ chars: 0, messages: 0, outcome: "failed" }), "context: history failed");
+  assert.equal(harvestContextLine({ chars: 0, messages: 0, outcome: "off" }), "context: history off");
 });
