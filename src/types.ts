@@ -197,6 +197,10 @@ export type ZulipAccountConfig = {
    * Default: 2.
    */
   traceMaxRate?: number;
+  /** Tool names the trace hook watches (comma/space separated, `!name` excludes) (#352). */
+  traceToolMatcher?: string;
+  /** Hard cap on the rendered board, in characters (#352). */
+  traceMaxContent?: number;
   /**
    * History-aware context (#294).
    *

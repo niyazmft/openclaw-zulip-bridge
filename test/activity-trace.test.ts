@@ -636,3 +636,33 @@ test("isEditWindowRefused recognises the Zulip refusal and nothing else", () => 
   assert.equal(isEditWindowRefused(new Error("network unreachable")), false);
   assert.equal(isEditWindowRefused("edit limit reached"), true);
 });
+
+import {
+  resolveTraceMaxContent,
+  DEFAULT_TRACE_MAX_CONTENT,
+} from "../src/zulip/activity-trace.ts";
+
+test("resolveTraceMaxContent: clamps to 500..20000 and defaults to 3500 (#352)", () => {
+  assert.equal(resolveTraceMaxContent(), DEFAULT_TRACE_MAX_CONTENT);
+  assert.equal(resolveTraceMaxContent({ traceMaxContent: 10 }), 500);
+  assert.equal(resolveTraceMaxContent({ traceMaxContent: 999_999 }), 20_000);
+  assert.equal(resolveTraceMaxContent({ traceMaxContent: 6000 }), 6000);
+});
+
+test("renderTraceContent: shows a context line and honours the cap (#352)", () => {
+  const state = {
+    id: "t1",
+    title: "work item",
+    target: { to: "user:a@example.com" },
+    status: "running" as const,
+    contextLine: "context: history 1,204 chars (3 msgs)",
+    steps: [],
+    createdAt: 0,
+    updatedAt: 0,
+  };
+  const rendered = renderTraceContent(state);
+  assert.match(rendered, /context: history 1,204 chars \(3 msgs\)/);
+
+  const capped = renderTraceContent(state, { maxLength: 40 });
+  assert.ok(capped.length <= 40);
+});

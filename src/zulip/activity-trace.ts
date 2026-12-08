@@ -65,6 +65,8 @@ export type TraceState = {
   messageId?: string;
   status: TraceStatus;
   summary?: string;
+  /** One `context:` line describing the turn's harvested context (#352). */
+  contextLine?: string;
   steps: TraceStep[];
   createdAt: number;
   updatedAt: number;
@@ -99,12 +101,22 @@ export type TraceConfigInput = {
   activityTrace?: boolean;
   traceCoalesceMs?: number;
   traceMaxRate?: number;
+  /** Hard cap on the rendered board, in characters (#352). */
+  traceMaxContent?: number;
 };
 
 export const DEFAULT_TRACE_COALESCE_MS = 400;
 export const DEFAULT_TRACE_MAX_RATE = 2;
 /** Compact final block: the trace is a status board, not an archive of steps. */
 export const DEFAULT_TRACE_MAX_CONTENT = 3500;
+
+/** Clamps the operator-supplied board cap so a typo cannot blank or bloat it. */
+export function resolveTraceMaxContent(config?: TraceConfigInput): number {
+  const raw = config?.traceMaxContent;
+  return typeof raw === "number" && Number.isFinite(raw)
+    ? Math.min(Math.max(Math.round(raw), 500), 20_000)
+    : DEFAULT_TRACE_MAX_CONTENT;
+}
 
 /**
  * A board must not outlive Zulip's edit window (realm default 600s), or the
@@ -192,14 +204,22 @@ export function renderTraceContent(
   let content: string;
   if (state.status === "running") {
     const header = `**Working** — ${sanitizeText(state.title, MAX_TRACE_TITLE) || "work item"}`;
+    const context = state.contextLine
+      ? `\n\n${sanitizeText(state.contextLine, MAX_TRACE_DETAIL)}`
+      : "";
     const steps = state.steps.map(renderStep);
-    content = steps.length > 0 ? `${header}\n\n${steps.join("\n")}` : header;
+    content = steps.length > 0
+      ? `${header}${context}\n\n${steps.join("\n")}`
+      : `${header}${context}`;
   } else {
     const icon = FINAL_ICON[state.status];
     const label = FINAL_LABEL[state.status];
     const summary = sanitizeText(state.summary, MAX_TRACE_TITLE);
     const title = sanitizeText(state.title, MAX_TRACE_TITLE);
-    content = `${icon} **${label}** — ${summary || title || "work item"}`;
+    const context = state.contextLine
+      ? ` · ${sanitizeText(state.contextLine, MAX_TRACE_DETAIL)}`
+      : "";
+    content = `${icon} **${label}** — ${summary || title || "work item"}${context}`;
   }
 
   return content.length <= maxLength ? content : content.slice(0, Math.max(0, maxLength - 1)) + "…";
@@ -300,6 +320,7 @@ export class ActivityTraceManager {
   private readonly io: TraceIo;
   private readonly log?: TraceLogger;
   private readonly timing: TraceTiming;
+  private readonly maxContent: number;
   private readonly scheduler: TraceScheduler;
   private readonly onDrop?: ActivityTraceManagerOpts["onDrop"];
   private readonly persistPath?: string;
@@ -311,6 +332,7 @@ export class ActivityTraceManager {
     this.io = opts.io;
     this.log = opts.log;
     this.timing = resolveTraceTiming(opts.config);
+    this.maxContent = resolveTraceMaxContent(opts.config);
     this.scheduler = opts.scheduler ?? defaultScheduler;
     this.onDrop = opts.onDrop;
     this.persistPath = opts.persistPath;
@@ -418,6 +440,7 @@ export class ActivityTraceManager {
     id?: string;
     sessionKey?: string;
     runId?: string;
+    contextLine?: string;
   }): ActivityTrace {
     const now = this.scheduler.now();
     const id = input.id?.trim() || this.nextId();
@@ -428,6 +451,7 @@ export class ActivityTraceManager {
       sessionKey: input.sessionKey,
       runId: input.runId,
       status: "running",
+      contextLine: input.contextLine?.trim() || undefined,
       steps: [],
       createdAt: now,
       updatedAt: now,
@@ -445,7 +469,7 @@ export class ActivityTraceManager {
       settleWaiters: [],
     };
 
-    const initialContent = renderTraceContent(state);
+    const initialContent = renderTraceContent(state, { maxLength: this.maxContent });
     record.lastContent = initialContent;
     record.ready = this.io.post(state.target, initialContent).then(
       (messageId) => {
@@ -721,7 +745,7 @@ export class ActivityTraceManager {
     try {
       const oldId = await record.ready;
       if (!oldId || record.dead || record.state.status !== "running") return;
-      const content = renderTraceContent(record.state);
+      const content = renderTraceContent(record.state, { maxLength: this.maxContent });
       const newId = await this.io.post(record.state.target, content);
       if (!newId) throw new Error("trace rotation post returned no message id");
       await this.io.edit(oldId, ROTATED_BOARD_NOTICE);
@@ -783,7 +807,7 @@ export class ActivityTraceManager {
         if (!record.dead) this.dropRecord(record, new Error("trace message unavailable"));
         return;
       }
-      const content = renderTraceContent(record.state);
+      const content = renderTraceContent(record.state, { maxLength: this.maxContent });
       if (content === record.lastContent) {
         return;
       }

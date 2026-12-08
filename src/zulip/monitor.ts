@@ -71,6 +71,7 @@ import { pollOnce } from "./polling.js";
 import { dispatchZulipReply } from "./reply-handler.js";
 import {
   harvestTopicHistory,
+  harvestContextLine,
   resolveHistoryContextConfig,
   shouldHarvestHistory,
 } from "./history-context.js";
@@ -887,12 +888,13 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
       // commands (CommandBody/RawBody) stay exactly the sender's text. Best
       // effort: a slow or failing harvest must never delay or fail dispatch.
       let agentBody = body;
+      let contextLine: string | undefined;
       if (
         historyContextConfig.mode !== "off" &&
         kind !== "dm" &&
         shouldHarvestHistory(historyContextConfig.mode, bodyText)
       ) {
-        const historyBlock = await harvestTopicHistory({
+        const harvest = await harvestTopicHistory({
           client,
           stream: streamName || String(streamId),
           topic,
@@ -905,12 +907,17 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
               topic,
             }),
         });
-        if (historyBlock) {
-          agentBody = `${body}\n\n${historyBlock}`;
+        // One board line so the trace says how much context the turn carried
+        // and distinguishes empty/timed out/failed (#352).
+        contextLine = harvestContextLine(harvest);
+        if (harvest.text) {
+          agentBody = `${body}\n\n${harvest.text}`;
           logger?.info?.("zulip history context attached", {
             accountId: account.accountId,
             messageId,
-            chars: historyBlock.length,
+            chars: harvest.chars,
+            messages: harvest.messages,
+            outcome: harvest.outcome,
             mode: historyContextConfig.mode,
           });
         }
@@ -1120,6 +1127,7 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
             maxMessageLength: account.maxMessageLength ?? 20000,
             traceManager: activityTraceManager,
             traceTitle: preview,
+            contextLine,
             abortSignal: opts.abortSignal,
             // A control command's reply arrives marked as a status notice, which
             // the deliver path suppresses for agent runs. Keying off the host's
