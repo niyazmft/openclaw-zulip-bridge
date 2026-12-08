@@ -341,6 +341,11 @@
             "type": "integer",
             "minimum": 500,
             "maximum": 20000
+          },
+          "queueMaxActiveSeconds": {
+            "type": "integer",
+            "minimum": 30,
+            "maximum": 86400
           }
         }
       }
@@ -663,6 +668,11 @@
             "type": "integer",
             "minimum": 500,
             "maximum": 20000
+          },
+          "queueMaxActiveSeconds": {
+            "type": "integer",
+            "minimum": 30,
+            "maximum": 86400
           }
         }
       },

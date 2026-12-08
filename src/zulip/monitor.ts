@@ -349,6 +349,8 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
     const sessionQueueConfig = resolveSessionQueueConfig({
       queueMode: accountSection.queueMode ?? account.config.queueMode,
       queueCap: accountSection.queueCap ?? account.config.queueCap,
+      queueMaxActiveSeconds:
+        accountSection.queueMaxActiveSeconds ?? account.config.queueMaxActiveSeconds,
     });
     // Sticky topic engagement (#349): after a mention, follow-ups in that topic
     // dispatch without a re-mention until an idle TTL. Off by default.

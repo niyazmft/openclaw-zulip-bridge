@@ -34,6 +34,12 @@
  * task is dispatched immediately (degrading to the host's own behaviour for
  * that one message, and reported through `onCapReached`) rather than being
  * silently discarded.
+ *
+ * Stall bound (#353): a task whose promise never settles would otherwise wedge
+ * its session forever — every later message queues behind it and never runs.
+ * After `maxActiveSeconds` the tail gate opens so the **followers** proceed;
+ * the original task is not cancelled and its own promise still settles for its
+ * caller. A stall never swallows a task's result or error.
  */
 
 export type QueueMode = "off" | "followup";
@@ -42,15 +48,38 @@ export type SessionQueueConfig = {
   mode: QueueMode;
   /** Max messages waiting behind an active run for one session. */
   cap: number;
+  /**
+   * Release a session whose run has been active this long (#353). A task whose
+   * promise never settles would otherwise wedge its topic forever: every later
+   * message queues behind it and never runs.
+   */
+  maxActiveSeconds?: number;
+};
+
+/** Injectable clock/timers so the stall bound is testable without sleeping. */
+export type QueueScheduler = {
+  now: () => number;
+  setTimeout: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  clearTimeout: (handle: ReturnType<typeof setTimeout>) => void;
+};
+
+const defaultQueueScheduler: QueueScheduler = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (handle) => clearTimeout(handle),
 };
 
 export type SessionQueueInput = {
   queueMode?: string;
   queueCap?: number;
+  queueMaxActiveSeconds?: number;
 };
 
 export const DEFAULT_QUEUE_CAP = 20;
 export const MAX_QUEUE_CAP = 500;
+export const DEFAULT_QUEUE_MAX_ACTIVE_SECONDS = 1800;
+export const MIN_QUEUE_MAX_ACTIVE_SECONDS = 30;
+export const MAX_QUEUE_MAX_ACTIVE_SECONDS = 86_400;
 
 export type SessionQueueHooks = {
   /** A message was queued behind an active run (`waiting` includes it). */
@@ -59,6 +88,8 @@ export type SessionQueueHooks = {
   onDequeued?: (info: { sessionKey: string }) => void;
   /** The queue was full, so this message was dispatched immediately. */
   onCapReached?: (info: { sessionKey: string; waiting: number; cap: number }) => void;
+  /** A run outlived the stall bound, so its followers were released (#353). */
+  onStalled?: (info: { sessionKey: string; activeSeconds: number }) => void;
 };
 
 export function resolveSessionQueueConfig(input?: SessionQueueInput): SessionQueueConfig {
@@ -68,7 +99,15 @@ export function resolveSessionQueueConfig(input?: SessionQueueInput): SessionQue
     typeof rawCap === "number" && Number.isFinite(rawCap)
       ? Math.min(Math.max(Math.round(rawCap), 1), MAX_QUEUE_CAP)
       : DEFAULT_QUEUE_CAP;
-  return { mode, cap };
+  const rawMaxActive = input?.queueMaxActiveSeconds;
+  const maxActiveSeconds =
+    typeof rawMaxActive === "number" && Number.isFinite(rawMaxActive)
+      ? Math.min(
+          Math.max(Math.round(rawMaxActive), MIN_QUEUE_MAX_ACTIVE_SECONDS),
+          MAX_QUEUE_MAX_ACTIVE_SECONDS,
+        )
+      : DEFAULT_QUEUE_MAX_ACTIVE_SECONDS;
+  return { mode, cap, maxActiveSeconds };
 }
 
 /**
@@ -81,16 +120,30 @@ export function resolveSessionQueueConfig(input?: SessionQueueInput): SessionQue
 export class SessionDispatchQueue {
   private readonly mode: QueueMode;
   private readonly cap: number;
+  private readonly maxActiveMs: number;
+  private readonly scheduler: QueueScheduler;
   private readonly hooks: SessionQueueHooks;
   private readonly log?: (message: string, meta?: Record<string, unknown>) => void;
   /** Resolves when the session's most recently accepted task finishes. */
   private readonly tails = new Map<string, Promise<void>>();
   private readonly waiting = new Map<string, number>();
 
-  constructor(opts: { config?: SessionQueueConfig; hooks?: SessionQueueHooks; log?: SessionDispatchQueue["log"] }) {
-    const config = opts.config ?? { mode: "off", cap: DEFAULT_QUEUE_CAP };
+  constructor(opts: {
+    config?: SessionQueueConfig;
+    hooks?: SessionQueueHooks;
+    log?: SessionDispatchQueue["log"];
+    scheduler?: QueueScheduler;
+  }) {
+    const config = opts.config ?? {
+      mode: "off",
+      cap: DEFAULT_QUEUE_CAP,
+      maxActiveSeconds: DEFAULT_QUEUE_MAX_ACTIVE_SECONDS,
+    };
     this.mode = config.mode;
     this.cap = config.cap;
+    this.maxActiveMs =
+      (config.maxActiveSeconds ?? DEFAULT_QUEUE_MAX_ACTIVE_SECONDS) * 1000;
+    this.scheduler = opts.scheduler ?? defaultQueueScheduler;
     this.hooks = opts.hooks ?? {};
     this.log = opts.log;
   }
@@ -134,6 +187,10 @@ export class SessionDispatchQueue {
     }
 
     onQueued?.({ sessionKey, waiting });
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     // Chain onto the tail **at enqueue time**, not after the wait: reading the
     // tail later would make two followers wait on the same predecessor and then
     // run concurrently, breaking FIFO.
@@ -146,9 +203,29 @@ export class SessionDispatchQueue {
         else this.waiting.delete(sessionKey);
       }
       onDequeued?.({ sessionKey });
-      return task();
+      // Arm the stall bound when this follower *starts*, not when it was
+      // enqueued: a message that waited 25 minutes must still get its own
+      // window, and its gate must not already be open.
+      let result: Promise<T>;
+      try {
+        result = task();
+      } catch (err) {
+        result = Promise.reject(err);
+      }
+      this.armStall(sessionKey, result, release!);
+      return result;
     })();
-    this.trackTail(sessionKey, chained);
+    // The tail is registered **now** (FIFO invariant): a second follower must
+    // chain onto this message, not onto the run it is waiting for. The gate
+    // stays unopened until the task actually starts, so a long wait does not
+    // consume this task's stall window.
+    // Followers wait on a settled gate only: a task's rejection must reach its
+    // own caller, never the next message in line.
+    const tail = Promise.race([chained, gate]).then(
+      () => undefined,
+      () => undefined,
+    );
+    this.setTail(sessionKey, tail);
     return chained;
   }
 
@@ -160,16 +237,46 @@ export class SessionDispatchQueue {
       // A synchronous throw must not poison the session's chain.
       result = Promise.reject(err);
     }
-    this.trackTail(sessionKey, result);
+    const gate = new Promise<void>((release) => {
+      this.armStall(sessionKey, result, release);
+    });
+    this.setTail(
+      sessionKey,
+      Promise.race([result, gate]).then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
     return result;
   }
 
-  /** Registers `result` as the session's tail so later arrivals queue behind it. */
-  private trackTail<T>(sessionKey: string, result: Promise<T>): void {
-    const tail = result.then(
-      () => undefined,
-      () => undefined,
-    );
+  /** Opens the session's tail gate after the run outlives the stall bound. */
+  private armStall(sessionKey: string, result: Promise<unknown>, release: () => void): void {
+    const activeSince = this.scheduler.now();
+    const timer = this.scheduler.setTimeout(() => {
+      const activeSeconds = Math.max(
+        1,
+        Math.round((this.scheduler.now() - activeSince) / 1000),
+      );
+      this.log?.("zulip session queue released a stalled run", {
+        sessionKey,
+        activeSeconds,
+      });
+      this.hooks.onStalled?.({ sessionKey, activeSeconds });
+      release();
+    }, this.maxActiveMs);
+    // Never let the stall bound keep the process (or a test runner) alive.
+    (timer as { unref?: () => void }).unref?.();
+    void result
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .finally(() => this.scheduler.clearTimeout(timer));
+  }
+
+  /** Registers `tail` so later arrivals queue behind it. */
+  private setTail(sessionKey: string, tail: Promise<void>): void {
     this.tails.set(sessionKey, tail);
     void tail.then(() => {
       // Only clear if nothing newer took over the slot.
