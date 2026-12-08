@@ -85,6 +85,7 @@ import {
   type ZulipReactionEvent,
 } from "./reaction-triggers.js";
 import { SessionDispatchQueue, resolveSessionQueueConfig } from "./session-queue.js";
+import { topicLockKey, withTopicLock } from "./topic-lock.js";
 import {
   ActivityTraceManager,
   createZulipTraceIo,
@@ -365,9 +366,24 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
     const engagementStore = new TopicEngagementStore();
 
     const queueWaitingReaction = normalizeZulipEmojiName(reactionConfig.onQueued ?? "hourglass");
+    // Cross-process topic lock (#354): best-effort coordination between bots or
+    // gateway instances on one host. Off unless `topicLockDir` is set.
+    const topicLockDir = (
+      accountSection.topicLockDir ?? account.config.topicLockDir
+    )?.trim() || undefined;
     const sessionDispatchQueue = new SessionDispatchQueue({
       config: sessionQueueConfig,
       log: (message, meta) => logger?.info?.(message, meta),
+      wrap: topicLockDir
+        ? (sessionKey, run) =>
+            withTopicLock({
+              dir: topicLockDir,
+              key: topicLockKey({ realm: baseUrl, streamId: "", topic: sessionKey }),
+              log: (message, meta) =>
+                logger?.warn?.(message, { accountId: account.accountId, ...meta }),
+              run,
+            })
+        : undefined,
     });
 
     // Pre-compute the fallback for groupAllowFrom, but defer disk read until needed.

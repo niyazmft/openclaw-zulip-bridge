@@ -77,6 +77,7 @@ const ZulipAccountSchema = z.object({
   queueMode: z.enum(["off", "followup"]).optional(),
   queueCap: z.number().int().min(1).max(500).optional(),
   queueMaxActiveSeconds: z.number().int().min(30).max(86_400).optional(),
+  topicLockDir: z.string().max(1000).optional(),
   engagementMode: z.enum(["off", "on"]).optional(),
   engagementScope: z.enum(["topic", "user"]).optional(),
   engagementTtlMinutes: z.number().int().min(1).max(1440).optional(),

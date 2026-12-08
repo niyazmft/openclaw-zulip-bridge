@@ -81,6 +81,12 @@ export const DEFAULT_QUEUE_MAX_ACTIVE_SECONDS = 1800;
 export const MIN_QUEUE_MAX_ACTIVE_SECONDS = 30;
 export const MAX_QUEUE_MAX_ACTIVE_SECONDS = 86_400;
 
+/** Optional cross-process wrapper (e.g. a topic lock) around one turn (#354). */
+export type SessionQueueWrap = <T>(
+  sessionKey: string,
+  run: () => Promise<T>,
+) => Promise<T>;
+
 export type SessionQueueHooks = {
   /** A message was queued behind an active run (`waiting` includes it). */
   onQueued?: (info: { sessionKey: string; waiting: number }) => void;
@@ -123,6 +129,7 @@ export class SessionDispatchQueue {
   private readonly maxActiveMs: number;
   private readonly scheduler: QueueScheduler;
   private readonly hooks: SessionQueueHooks;
+  private readonly wrap?: SessionQueueWrap;
   private readonly log?: (message: string, meta?: Record<string, unknown>) => void;
   /** Resolves when the session's most recently accepted task finishes. */
   private readonly tails = new Map<string, Promise<void>>();
@@ -133,6 +140,8 @@ export class SessionDispatchQueue {
     hooks?: SessionQueueHooks;
     log?: SessionDispatchQueue["log"];
     scheduler?: QueueScheduler;
+    /** Cross-process coordination (topic lock), applied around each turn. */
+    wrap?: SessionQueueWrap;
   }) {
     const config = opts.config ?? {
       mode: "off",
@@ -145,7 +154,13 @@ export class SessionDispatchQueue {
       (config.maxActiveSeconds ?? DEFAULT_QUEUE_MAX_ACTIVE_SECONDS) * 1000;
     this.scheduler = opts.scheduler ?? defaultQueueScheduler;
     this.hooks = opts.hooks ?? {};
+    this.wrap = opts.wrap;
     this.log = opts.log;
+  }
+
+  /** Runs one task through the optional cross-process wrapper. */
+  private invoke<T>(sessionKey: string, task: () => Promise<T>): Promise<T> {
+    return this.wrap ? this.wrap(sessionKey, task) : task();
   }
 
   /** Number of messages waiting behind a run for this session. */
@@ -160,7 +175,7 @@ export class SessionDispatchQueue {
     callHooks?: SessionQueueHooks,
   ): Promise<T> {
     if (this.mode === "off") {
-      return task();
+      return this.invoke(sessionKey, task);
     }
     const onQueued = callHooks?.onQueued ?? this.hooks.onQueued;
     const onDequeued = callHooks?.onDequeued ?? this.hooks.onDequeued;
@@ -208,7 +223,7 @@ export class SessionDispatchQueue {
       // window, and its gate must not already be open.
       let result: Promise<T>;
       try {
-        result = task();
+        result = this.invoke(sessionKey, task);
       } catch (err) {
         result = Promise.reject(err);
       }
@@ -232,7 +247,7 @@ export class SessionDispatchQueue {
   private start<T>(sessionKey: string, task: () => Promise<T>): Promise<T> {
     let result: Promise<T>;
     try {
-      result = task();
+      result = this.invoke(sessionKey, task);
     } catch (err) {
       // A synchronous throw must not poison the session's chain.
       result = Promise.reject(err);
