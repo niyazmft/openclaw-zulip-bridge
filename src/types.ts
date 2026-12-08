@@ -294,6 +294,8 @@ export type ZulipAccountConfig = {
    * than dropped — degrading to the host's behaviour for that one message.
    */
   queueCap?: number;
+  /** Release a session whose run has been active this long (#353). */
+  queueMaxActiveSeconds?: number;
 };
 
 export type ZulipConfig = {

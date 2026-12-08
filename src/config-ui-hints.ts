@@ -113,6 +113,10 @@ export const zulipChannelConfigUiHints = {
     label: "Queue mode (per-session)",
     help: '"off" (default): a message arriving mid-run is handed to the host, which steers it into the running turn. "followup": the plugin holds it until the active run for that stream/topic (or DM) finishes, so a second person cannot redirect the first person\'s work. The waiting message is marked with reactions.onQueued (default hourglass). Zulip-only; other channels are unaffected.',
   },
+  queueMaxActiveSeconds: {
+    label: "Queue max active seconds",
+    help: "Release a session whose run has been active longer than this, so one hung turn cannot wedge its topic: the queued followers proceed instead of waiting forever. Clamped to 30-86400. Default: 1800.",
+  },
   queueCap: {
     label: "Queue capacity (messages)",
     help: "Max messages waiting behind an active run for one session. Past it a message is dispatched immediately rather than dropped. Clamped 1-500. Default: 20.",

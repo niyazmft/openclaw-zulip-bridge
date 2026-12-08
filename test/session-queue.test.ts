@@ -6,6 +6,9 @@ import {
   MAX_QUEUE_CAP,
   SessionDispatchQueue,
   resolveSessionQueueConfig,
+  MAX_QUEUE_MAX_ACTIVE_SECONDS,
+  MIN_QUEUE_MAX_ACTIVE_SECONDS,
+  DEFAULT_QUEUE_MAX_ACTIVE_SECONDS,
   type SessionQueueHooks,
 } from "../src/zulip/session-queue.js";
 
@@ -220,4 +223,61 @@ test("cap: a full queue never drops the message — it dispatches immediately", 
   gate.resolve();
   await Promise.all([first, waiting, overflow]);
   assert.deepEqual(starts, ["first", "overflow", "waiting"]);
+});
+
+test("resolveSessionQueueConfig: the stall bound defaults to 1800s and clamps (#353)", () => {
+  assert.equal(resolveSessionQueueConfig().maxActiveSeconds, DEFAULT_QUEUE_MAX_ACTIVE_SECONDS);
+  assert.equal(
+    resolveSessionQueueConfig({ queueMaxActiveSeconds: 10 }).maxActiveSeconds,
+    MIN_QUEUE_MAX_ACTIVE_SECONDS,
+  );
+  assert.equal(
+    resolveSessionQueueConfig({ queueMaxActiveSeconds: 999_999 }).maxActiveSeconds,
+    MAX_QUEUE_MAX_ACTIVE_SECONDS,
+  );
+  assert.equal(
+    resolveSessionQueueConfig({ queueMaxActiveSeconds: 600 }).maxActiveSeconds,
+    600,
+  );
+});
+
+test("stall bound: a hung run releases its followers (#353)", async () => {
+  let fire: (() => void) | undefined;
+  const stalled: Array<{ sessionKey: string; activeSeconds: number }> = [];
+  const queue = new SessionDispatchQueue({
+    config: { mode: "followup", cap: 10, maxActiveSeconds: 1800 },
+    scheduler: {
+      now: () => 0,
+      setTimeout: (fn) => {
+        fire = fn;
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeout: () => {},
+    },
+    hooks: { onStalled: (info) => stalled.push(info) },
+  });
+
+  let finish: (() => void) | undefined;
+  const hung = queue.run(
+    "s",
+    () => new Promise<void>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  void hung;
+  let ran = false;
+  const follower = queue.run("s", async () => {
+    ran = true;
+    return "ran";
+  });
+  void follower;
+  assert.equal(queue.waitingCount("s"), 1);
+  assert.ok(fire, "a stall timer is armed for the active run");
+
+  fire!();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(ran, true, "the queued follower ran after the stall release");
+  assert.equal(stalled.length, 1);
+  assert.equal(stalled[0].sessionKey, "s");
+  finish?.();
 });
