@@ -346,6 +346,10 @@
             "type": "integer",
             "minimum": 30,
             "maximum": 86400
+          },
+          "topicLockDir": {
+            "type": "string",
+            "maxLength": 1000
           }
         }
       }
@@ -673,6 +677,10 @@
             "type": "integer",
             "minimum": 30,
             "maximum": 86400
+          },
+          "topicLockDir": {
+            "type": "string",
+            "maxLength": 1000
           }
         }
       },

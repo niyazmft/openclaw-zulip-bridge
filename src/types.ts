@@ -296,6 +296,8 @@ export type ZulipAccountConfig = {
   queueCap?: number;
   /** Release a session whose run has been active this long (#353). */
   queueMaxActiveSeconds?: number;
+  /** Directory for the cross-process topic lock (#354). Unset disables it. */
+  topicLockDir?: string;
 };
 
 export type ZulipConfig = {
