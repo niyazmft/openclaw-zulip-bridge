@@ -508,7 +508,7 @@ The monitor adds roughly **2.3 MiB** live heap at idle, with flat RSS and no per
 - the **session-archive repair** probe starts on the first inbound message;
 - the **typing indicator** is created per reply, and the activity trace, history context and session queue allocate only when enabled.
 
-The monitor logs `zulip monitor footprint` at startup with `process.memoryUsage()` (RSS and `heapUsed`), because the host SDK exposes no memory API. On a low-RAM host, keep `activityTrace`, `historyContext`, `queueMode: "followup"` and `enableSessionRecovery` off unless needed, and restrict `streams` to the set you actually use.
+The monitor emits a `zulip monitor footprint` log line at startup with `process.memoryUsage()` (RSS and `heapUsed`), because the host SDK exposes no memory API; whether it reaches the gateway log depends on the host surfacing plugin logger output (it does not on every host — check the audit log or the host's plugin log). On a low-RAM host, keep `activityTrace`, `historyContext`, `queueMode: "followup"` and `enableSessionRecovery` off unless needed, and restrict `streams` to the set you actually use.
 
 ## Troubleshooting
 
