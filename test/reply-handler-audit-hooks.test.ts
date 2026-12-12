@@ -2,6 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { dispatchZulipReply } from "../src/zulip/reply-handler.js";
+import {
+  auditOutboundSend,
+  clearOutboundSendTracker,
+} from "../src/zulip/outbound-audit.js";
 
 // Regression guard for #326 (cause 3).
 //
@@ -23,6 +27,8 @@ function makeCore(options?: {
   deliverText?: string;
   deliverPayload?: Record<string, unknown>;
   chunks?: string[];
+  /** Simulates the agent's `message` tool sending through the action path. */
+  onDispatch?: () => void;
 }) {
   const noopLogger = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
   return {
@@ -40,6 +46,7 @@ function makeCore(options?: {
         }),
         dispatchReplyFromConfig: async ({ dispatcher }: any) => {
           if (options?.dispatchError) throw options.dispatchError;
+          options?.onDispatch?.();
           if (options?.deliverPayload) {
             await dispatcher.deliver(options.deliverPayload);
           } else if (options?.deliverText !== undefined) {
@@ -495,6 +502,33 @@ test("a media payload is sent, and the placeholder never carries the caption (#3
     decodeURIComponent(patches[0].body.replace(/\+/g, " ")),
     /attachment sent/,
   );
+});
+
+// ── Action-path replies are deliveries too ─────────────────────────────────
+
+test("an action-path reply counts as delivered and suppresses silent-run notices", async () => {
+  clearOutboundSendTracker();
+  const emptyCalls: unknown[] = [];
+  const result = await dispatchZulipReply(
+    makeParams({
+      core: makeCore({
+        onDispatch: () => {
+          // What the agent's `message` tool does: send through the action path,
+          // which never invokes the deliver callback.
+          auditOutboundSend({
+            accountId: "default",
+            to: "stream:main:general",
+            kind: "text",
+            messageId: 999,
+          });
+        },
+      }),
+      onDeliverEmpty: (info: any) => emptyCalls.push(info),
+    }),
+  );
+
+  assert.equal(result.deliveredAny, true, "the action send was a real reply");
+  assert.deepEqual(emptyCalls, [], "a replied run must not be reported as silent");
 });
 
 // ── Deliver suppression is behavioural, not just a source string (#392) ─────

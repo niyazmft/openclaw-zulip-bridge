@@ -5,7 +5,12 @@ import os from "node:os";
 import path from "node:path";
 
 import { getAuditLogger, resetAuditLoggers } from "../src/zulip/audit-log.ts";
-import { auditOutboundSend, outboundTargetKind } from "../src/zulip/outbound-audit.ts";
+import {
+  auditOutboundSend,
+  clearOutboundSendTracker,
+  hasOutboundSendSince,
+  outboundTargetKind,
+} from "../src/zulip/outbound-audit.ts";
 import { setZulipRuntime, clearZulipRuntime } from "../src/runtime.ts";
 
 // #326 cause 2: the agent's `message` tool reaches the host through the channel's
@@ -188,5 +193,42 @@ test("handleSendAction audits stream and DM sends", async () => {
     clearZulipRuntime();
     resetAuditLoggers();
     await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("outbound sends are tracked per account and target for the dispatch boundary", async () => {
+  const dataDir = tmpDir();
+  await fs.mkdir(dataDir, { recursive: true });
+  useRuntimeDataDir(dataDir);
+  clearOutboundSendTracker();
+  try {
+    const before = Date.now() - 1_000;
+    assert.equal(hasOutboundSendSince("default", "stream:a:b", before), false);
+
+    auditOutboundSend({
+      accountId: "default",
+      to: "stream:a:b",
+      kind: "text",
+      messageId: 1,
+    });
+
+    assert.equal(hasOutboundSendSince("default", "stream:a:b", before), true);
+    assert.equal(
+      hasOutboundSendSince("default", "stream:a:c", before),
+      false,
+      "another topic must not count as this run's reply",
+    );
+    assert.equal(
+      hasOutboundSendSince("other", "stream:a:b", before),
+      false,
+      "another account must not count",
+    );
+
+    clearOutboundSendTracker();
+    assert.equal(hasOutboundSendSince("default", "stream:a:b", before), false);
+  } finally {
+    clearOutboundSendTracker();
+    clearZulipRuntime();
+    await fs.rm(dataDir, { recursive: true, force: true });
   }
 });

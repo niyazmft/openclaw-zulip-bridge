@@ -15,6 +15,7 @@ import {
 } from "./activity-trace.js";
 import { renderZulipRefs } from "./refs.js";
 import { redactOutboundText } from "./outbound-guard.js";
+import { hasOutboundSendSince } from "./outbound-audit.js";
 import {
   isReplyPayloadNonTerminalToolErrorWarning,
   type ReplyPayload,
@@ -573,6 +574,17 @@ export async function dispatchZulipReply(params: {
       }),
     );
   } finally {
+    // The agent's `message` tool (and the CLI) reach Zulip through the channel
+    // *action* path, not the deliver callback. Without this a successful
+    // action-path reply looked like a silent run: the fallback could resend,
+    // the trace said "no reply sent", and the monitor posted "No reply was
+    // produced" plus "I encountered an error" after the real reply.
+    if (
+      !deliveredAny &&
+      hasOutboundSendSince(account.accountId, to, dispatchStartMs)
+    ) {
+      deliveredAny = true;
+    }
     if (!deliveredAny && !deliverAttempted && !dispatchError) {
       // Fallback path: the agent ended its turn with assistant text but
       // never invoked the messaging tool. This is a common failure mode
