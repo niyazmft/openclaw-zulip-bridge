@@ -394,6 +394,35 @@ test("findBySessionKey / findByRunId / attachRunId attribute a trace to a room",
   manager.stop();
 });
 
+test("findBySessionKey ignores a finished trace (#386)", async () => {
+  const { io, posts } = makeIo();
+  const manager = new ActivityTraceManager({ io, config: { traceCoalesceMs: 0 } });
+  const first = manager.start({
+    title: "run one",
+    target: TARGET,
+    id: "t1",
+    sessionKey: "session-a",
+  });
+  await first.settle();
+  first.finish({ status: "done", summary: "done" });
+  assert.equal(
+    manager.findBySessionKey("session-a"),
+    undefined,
+    "a finished trace must not receive the next run's tool checkpoints",
+  );
+
+  const second = manager.start({
+    title: "run two",
+    target: TARGET,
+    id: "t2",
+    sessionKey: "session-a",
+  });
+  await second.settle();
+  assert.equal(manager.findBySessionKey("session-a")?.id, "t2");
+  assert.equal(posts.length, 2);
+  manager.stop();
+});
+
 test("two concurrent traces in the same topic keep separate messages and blocks", async () => {
   const { io, posts, edits } = makeIo();
   const manager = new ActivityTraceManager({ io, config: { traceCoalesceMs: 5 } });

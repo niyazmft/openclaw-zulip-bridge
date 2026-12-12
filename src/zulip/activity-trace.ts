@@ -525,8 +525,15 @@ export class ActivityTraceManager {
   /** Lookup used by mode A (#302) to attribute a hook to a room. */
   findBySessionKey(sessionKey: string | undefined): ActivityTrace | undefined {
     if (!sessionKey) return undefined;
+    // Only a *running* trace can own new tool checkpoints. Finished traces are
+    // retained for five minutes, and returning one made the next run in the
+    // same session bind its steps to the previous, finished board (#386).
     for (const [id, record] of this.records) {
-      if (record.state.sessionKey === sessionKey && !record.dead) {
+      if (
+        record.state.sessionKey === sessionKey &&
+        !record.dead &&
+        record.state.status === "running"
+      ) {
         return new ActivityTrace(this, id);
       }
     }
@@ -537,7 +544,11 @@ export class ActivityTraceManager {
   findByRunId(runId: string | undefined): ActivityTrace | undefined {
     if (!runId) return undefined;
     for (const [id, record] of this.records) {
-      if (record.state.runId === runId && !record.dead) {
+      if (
+        record.state.runId === runId &&
+        !record.dead &&
+        record.state.status === "running"
+      ) {
         return new ActivityTrace(this, id);
       }
     }
@@ -564,7 +575,7 @@ export class ActivityTraceManager {
 
   attachRunId(id: string, runId: string | undefined): void {
     const record = this.records.get(id);
-    if (record && !record.dead && runId) {
+    if (record && !record.dead && record.state.status === "running" && runId) {
       record.state.runId = runId;
     }
   }
@@ -755,6 +766,11 @@ export class ActivityTraceManager {
       this.scheduleRotation(record, 1_000);
       return;
     }
+    // Mark the rotation itself in flight. Without this, a `finish` during the
+    // rotation POST ran a flush against the old board; rotation then overwrote
+    // that edit with the continuation notice and adopted a stale render, so the
+    // board said "Working" forever (#386).
+    record.inFlight = true;
     try {
       const oldId = await record.ready;
       if (!oldId || record.dead || record.state.status !== "running") return;
@@ -776,6 +792,12 @@ export class ActivityTraceManager {
         error: String(err),
       });
     } finally {
+      record.inFlight = false;
+      // A finish during rotation left its render dirty; flush it onto the new
+      // board. A rotation-only loop has no dirty state and just re-arms.
+      if (record.dirty || record.state.status !== "running") {
+        this.scheduleFlush(record);
+      }
       this.scheduleRotation(record);
     }
   }

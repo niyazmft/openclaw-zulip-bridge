@@ -7,6 +7,7 @@ import {
   registerZulipQueue,
   resolveZulipQueueRegistrationKey,
   resolveEventsTimeoutMs,
+  zulipRequestWithRetry,
 } from "../src/zulip/client.ts";
 
 function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
@@ -204,4 +205,58 @@ test("clampLongpollTimeoutSecs clamps to Zulip's 1..90s window", () => {
   assert.equal(clampLongpollTimeoutSecs(-5), 90);
   assert.equal(clampLongpollTimeoutSecs(undefined), 90);
   assert.equal(clampLongpollTimeoutSecs("4.9"), 4);
+});
+
+// ── #384: retries need a timeout and must stop on abort ────────────────────
+
+test("zulipRequestWithRetry times out a hung connection (#384)", async () => {
+  const client = createZulipClient({
+    baseUrl: "https://zulip.example.com",
+    email: "bot@example.com",
+    apiKey: "secret",
+    fetchImpl: ((_url: string, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () =>
+          reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+        );
+      })) as never,
+  });
+
+  const started = Date.now();
+  await assert.rejects(
+    zulipRequestWithRetry(
+      client,
+      "/messages",
+      { method: "POST" },
+      { timeoutMs: 50, maxRetries: 3, baseDelayMs: 1 },
+    ),
+    (err: Error) => err.name === "AbortError",
+  );
+  assert.ok(Date.now() - started < 2000, "the timeout must bound the call");
+});
+
+test("zulipRequestWithRetry does not retry after an abort (#384)", async () => {
+  let calls = 0;
+  const controller = new AbortController();
+  controller.abort();
+  const client = createZulipClient({
+    baseUrl: "https://zulip.example.com",
+    email: "bot@example.com",
+    apiKey: "secret",
+    fetchImpl: (async () => {
+      calls += 1;
+      throw Object.assign(new Error("aborted"), { name: "AbortError" });
+    }) as never,
+  });
+
+  await assert.rejects(
+    zulipRequestWithRetry(
+      client,
+      "/messages",
+      { signal: controller.signal },
+      { maxRetries: 3, baseDelayMs: 1 },
+    ),
+    /aborted/,
+  );
+  assert.equal(calls, 1, "an aborted signal must not be retried");
 });

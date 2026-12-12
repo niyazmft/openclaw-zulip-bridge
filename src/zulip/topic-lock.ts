@@ -17,7 +17,7 @@
  *   release one.
  */
 import { createHash } from "node:crypto";
-import { mkdir, open, stat, unlink } from "node:fs/promises";
+import { mkdir, open, readFile, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 
 export const DEFAULT_TOPIC_LOCK_WAIT_MS = 10_000;
@@ -105,10 +105,33 @@ export async function withTopicLock<T>(params: {
     params.log?.("zulip topic lock acquired after waiting", { key: params.key });
   }
 
+  // Write an owner token and heartbeat the mtime. Without a heartbeat, any run
+  // longer than `staleMs` (60 s by default) was treated as crashed and stolen
+  // by the next process; on release the old holder then deleted whatever lock
+  // was at the path, admitting a third process (#385).
+  const token = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  try {
+    await handle.writeFile(token, "utf8");
+  } catch (err) {
+    await handle.close().catch(() => undefined);
+    await unlink(lockPath).catch(() => undefined);
+    throw err;
+  }
+  const heartbeatMs = Math.max(20, Math.floor(staleMs / 3));
+  const heartbeat = setInterval(() => {
+    void handle.utimes(new Date(), new Date()).catch(() => undefined);
+  }, heartbeatMs);
+
   try {
     return await params.run();
   } finally {
+    clearInterval(heartbeat);
     await handle.close().catch(() => undefined);
-    await unlink(lockPath).catch(() => undefined);
+    // Release only a lock this process still owns. An unconditional unlink
+    // deleted a reclaimer's lock, so two later holders could both enter.
+    const current = await readFile(lockPath, "utf8").catch(() => undefined);
+    if (current === token) {
+      await unlink(lockPath).catch(() => undefined);
+    }
   }
 }

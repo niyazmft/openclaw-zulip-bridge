@@ -191,3 +191,39 @@ test("shouldLogIdlePoll: a message batch re-arms the next idle log", () => {
   state.lastAt = 0;
   assert.equal(shouldLogIdlePoll(state, t0 + 1_001), true);
 });
+
+// ── #387: one /events batch must not start every run at once ────────────────
+
+import {
+  ConcurrencyLimiter,
+  MAX_CONCURRENT_DISPATCH,
+} from "../src/zulip/polling.ts";
+
+test("dispatch limiter caps concurrency at MAX_CONCURRENT_DISPATCH (#387)", async () => {
+  const limiter = new ConcurrencyLimiter(MAX_CONCURRENT_DISPATCH);
+  let active = 0;
+  let peak = 0;
+  await Promise.all(
+    Array.from({ length: 20 }, () =>
+      limiter.run(async () => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        active -= 1;
+      }),
+    ),
+  );
+  assert.equal(peak, MAX_CONCURRENT_DISPATCH);
+  assert.equal(active, 0);
+});
+
+test("dispatch limiter releases a slot when a task throws (#387)", async () => {
+  const limiter = new ConcurrencyLimiter(1);
+  await assert.rejects(
+    limiter.run(async () => {
+      throw new Error("boom");
+    }),
+    /boom/,
+  );
+  await limiter.run(async () => undefined);
+});

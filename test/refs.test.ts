@@ -267,3 +267,15 @@ test("renderZulipRefs: multiple refs render independently", async () => {
   assert.doesNotMatch(text, /\[PR 307\]/);
   assert.match(text, new RegExp(`\\[CI\\]\\(${RUN_URL.replace(/[/.]/g, "\\$&")}\\)`));
 });
+
+// ── #383: marker scanning is linear, not quadratic ─────────────────────────
+
+test("a large malformed marker dump is scanned linearly (#383)", () => {
+  // Many open markers with no closing `]]`: the old lazy global regex rescanned
+  // to end-of-string from every prefix (seconds at this size).
+  const text = "[[zulip_ref: ".repeat(10_000);
+  const started = Date.now();
+  assert.deepEqual(findZulipRefMarkers(text), []);
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 500, `expected a linear scan, took ${elapsed}ms`);
+});
