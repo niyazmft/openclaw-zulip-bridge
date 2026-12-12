@@ -24,11 +24,9 @@ export async function handleChannelListAction(
   client: ZulipClient,
   params: Record<string, unknown>,
 ) {
+  // JSON string/number booleans are common model output (#381).
   const includeAllPublic =
-    params.includeAllPublic === true ||
-    params.includePublic === true ||
-    params.allPublic === true ||
-    params.all === true;
+    readBooleanParam(params, "includeAllPublic", "includePublic", "allPublic", "all") === true;
   const subscriptions = await fetchZulipSubscriptions(client, {
     includeAllPublic,
   });
@@ -78,10 +76,31 @@ export async function handleChannelCreateAction(
     "historyPublicToSubscribers",
     "history_public_to_subscribers",
   );
+
+  // Creating a web-public or org-default channel is an org-wide visibility
+  // decision; it needs the same explicit confirmation as deletion (#381).
+  if (isWebPublic === true || isDefaultStream === true) {
+    const confirm = readBooleanParam(params, "confirm", "confirmed", "acknowledge");
+    if (confirm !== true) {
+      throw new Error(
+        "Creating a web-public or default channel requires confirm: true. " +
+        "This changes organization-wide visibility.",
+      );
+    }
+  }
+
+  // Zulip subscribes only the listed principals when `principals` is supplied,
+  // so the creating bot would otherwise be left unsubscribed — it could not
+  // read the stream, and reaction events would never arrive (#381).
+  const effectivePrincipals =
+    principals && principals.length > 0
+      ? Array.from(new Set([...principals, account.email].filter(Boolean)))
+      : undefined;
+
   await createZulipStream(client, {
     name: target.stream,
     description: description ?? undefined,
-    principals: principals && principals.length > 0 ? principals : undefined,
+    principals: effectivePrincipals,
     announce,
     inviteOnly,
     isWebPublic,
@@ -130,6 +149,24 @@ export async function handleChannelEditAction(
     isDefaultStream === undefined
   ) {
     throw new Error("At least one field is required to update a Zulip channel.");
+  }
+
+  // Renaming or changing visibility/default status is privacy-relevant and can
+  // silently break the bridge's name-based stream allowlist. Description-only
+  // edits do not need the gate (#381).
+  const privacyChange =
+    newName !== undefined ||
+    isPrivate !== undefined ||
+    isWebPublic !== undefined ||
+    historyPublicToSubscribers !== undefined ||
+    isDefaultStream !== undefined;
+  if (privacyChange) {
+    const confirm = readBooleanParam(params, "confirm", "confirmed", "acknowledge");
+    if (confirm !== true) {
+      throw new Error(
+        "Changing a channel's name, privacy, or default status requires confirm: true.",
+      );
+    }
   }
 
   // Resolve stream name to ID if necessary

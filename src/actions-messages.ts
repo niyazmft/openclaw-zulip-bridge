@@ -13,6 +13,7 @@ import { resolveZulipAccount } from "./zulip/accounts.js";
 import { getZulipRuntime } from "./runtime.js";
 import {
   fetchZulipMessages,
+  fetchZulipSubscriptions,
   editZulipMessage,
   deleteZulipMessage,
   addZulipReaction,
@@ -21,15 +22,102 @@ import {
   searchZulipMessages,
 } from "./zulip/client.js";
 
+/**
+ * Resolves the account for an action's config. Actions dispatched by the host
+ * always carry `cfg`; the CLI fallback reads the runtime's current config.
+ */
+function resolveActionAccount(cfg: unknown, accountId?: string) {
+  const runtimeCfg =
+    cfg ??
+    (() => {
+      try {
+        return getZulipRuntime().config?.current?.();
+      } catch {
+        return undefined;
+      }
+    })();
+  try {
+    return {
+      account: resolveZulipAccount({
+        cfg: (runtimeCfg ?? {}) as never,
+        accountId,
+      }),
+      cfg: runtimeCfg,
+    };
+  } catch {
+    return { account: undefined, cfg: runtimeCfg };
+  }
+}
+
+/**
+ * Read/search must not escape the configured post-receipt stream allowlist
+ * (#381). The host's own conversation-read gate does not exist on the declared
+ * floor host, so the plugin enforces its own scope.
+ */
+async function assertStreamInScope(
+  client: ZulipClient,
+  cfg: unknown,
+  accountId: string | undefined,
+  stream: string | undefined,
+): Promise<void> {
+  const { account, cfg: resolvedCfg } = resolveActionAccount(cfg, accountId);
+  if (!account) {
+    if (resolvedCfg === undefined) {
+      // No config at all (a bare CLI fallback): nothing to scope against.
+      return;
+    }
+    // A config was supplied but the account could not be resolved. Fail closed
+    // rather than silently disabling the scope check (#381).
+    throw new Error("Cannot verify Zulip stream scope: the account configuration is invalid.");
+  }
+  const configured = (account as { config?: { streams?: string[] } }).config?.streams;
+  if (configured === undefined) return;
+  if (configured.length === 0) {
+    throw new Error("Zulip stream access is disabled by channels.zulip.streams = []");
+  }
+  if (configured.includes("*")) return;
+  if (!stream) {
+    throw new Error(
+      "Zulip read/search requires a stream when channels.zulip.streams is restricted.",
+    );
+  }
+
+  // The host publishes the numeric stream id as the conversation/channel id, so
+  // `stream:42` / `channelId: "42"` is a legitimate target. Resolve it to a name
+  // before comparing against the name allowlist (#381).
+  let streamName = stream;
+  if (/^\d+$/.test(stream)) {
+    const subscriptions = await fetchZulipSubscriptions(client);
+    const match = subscriptions.find(
+      (subscription) => String(subscription.stream_id) === stream,
+    );
+    if (!match) {
+      throw new Error(
+        `Stream id ${stream} is not visible to the bot; refusing to read outside the allowlist.`,
+      );
+    }
+    streamName = match.name;
+  }
+
+  if (!configured.includes(streamName)) {
+    throw new Error(
+      `Stream "${streamName}" is outside the configured channels.zulip.streams allowlist.`,
+    );
+  }
+}
+
 export async function handleReadAction(
   client: ZulipClient,
   params: Record<string, unknown>,
+  accountId?: string,
+  cfg?: unknown,
 ) {
   const raw =
     readStringParam(params, "stream") ??
     readStringParam(params, "channelId") ??
     readStringParam(params, "to", { required: true });
   const target = splitStreamTarget(raw);
+  await assertStreamInScope(client, cfg, accountId, target.stream);
   const limit = readNumberParam(params, "limit", { integer: true });
   const explicitTopic = readStringParam(params, "topic");
   const messages = await fetchZulipMessages(client, {
@@ -121,7 +209,10 @@ export async function handleReactAction(
     readStringParam(params, "emojiCode") ?? readStringParam(params, "emoji_code");
   const reactionType =
     readStringParam(params, "reactionType") ?? readStringParam(params, "reaction_type");
-  const remove = params.remove === true;
+  // JSON string/number booleans are common model output; the host passes
+  // params through unchanged, so `"true"` must not silently take the add branch
+  // (#381).
+  const remove = readBooleanParam(params, "remove") === true;
 
   if (!emojiName && !remove) {
     throw new Error("Zulip react requires emoji name unless removing reactions.");
@@ -152,13 +243,10 @@ export async function handlePinAction(
   action: string,
 ) {
   const messageId = readMessageId(params);
-  // Convert messageId to integer for API call
-  const messageIdInt = parseInt(messageId, 10);
-  if (isNaN(messageIdInt)) {
-    throw new Error(`Invalid messageId: ${messageId}`);
-  }
+  // The client validates the id strictly (digits only, safe integer). Passing
+  // the string avoids `parseInt("123abc")` silently starring message 123.
   await updateZulipMessageFlag(client, {
-    messageId: messageIdInt,
+    messageId,
     flag: "starred",
     op: action === "pin" ? "add" : "remove",
   });
@@ -172,6 +260,8 @@ export async function handlePinAction(
 export async function handleSearchAction(
   client: ZulipClient,
   params: Record<string, unknown>,
+  accountId?: string,
+  cfg?: unknown,
 ) {
   const query =
     readStringParam(params, "query") ??
@@ -185,6 +275,9 @@ export async function handleSearchAction(
   const explicitTopic = readStringParam(params, "topic");
   const limit = readNumberParam(params, "limit", { integer: true });
   const target = rawStream ? splitStreamTarget(rawStream) : undefined;
+  // A targetless search would search every stream the bot can see; reject it
+  // when the configured allowlist is restrictive (#381).
+  await assertStreamInScope(client, cfg, accountId, target?.stream);
   const messages = await searchZulipMessages(client, {
     query,
     stream: target?.stream,

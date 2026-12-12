@@ -124,6 +124,32 @@ test("send is refused when the message contains a host credential", async () => 
   }
 });
 
+test("send is refused when the target topic contains a host credential (#373)", async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "zulip-guard-target-"));
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+  }) as never;
+  try {
+    installRuntime(cfgWith(SECRET), dataDir);
+    await assert.rejects(
+      sendMessageZulip(`stream:main:${SECRET}`, "a normal reply"),
+      (err: Error) => {
+        assert.match(err.message, /Refusing to send/);
+        assert.equal(err.message.includes(SECRET), false);
+        return true;
+      },
+    );
+    assert.equal(calls, 0, "nothing may reach the Zulip API");
+  } finally {
+    globalThis.fetch = realFetch;
+    clearZulipRuntime();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
 test("a benign message still sends", async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "zulip-guard-"));
   const realFetch = globalThis.fetch;

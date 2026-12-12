@@ -218,12 +218,14 @@ test("monitor source: start reaction is fire-and-forget", async () => {
 
 // ── Regression tests for fixed bugs ─────────────────────────────────────────
 
-test("actions source: describeMessageTool returns zulipChannelMeta", async () => {
+test("actions source: describeMessageTool returns action discovery, not channel meta (#376)", async () => {
   const source = await fs.readFile(
     path.resolve(process.cwd(), "src/actions.ts"),
     "utf8",
   );
-  assert.equal(source.includes("zulipChannelMeta"), true);
+  assert.equal(source.includes("describeMessageTool: (params) =>"), true);
+  assert.equal(source.includes("actions: listZulipActions(params?.cfg)"), true);
+  assert.equal(source.includes("zulipChannelMeta"), false);
   assert.equal(source.includes("getChatChannelMeta"), false);
 });
 
