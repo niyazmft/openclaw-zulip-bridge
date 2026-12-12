@@ -14,6 +14,7 @@ import {
   type ActivityTraceManager,
 } from "./activity-trace.js";
 import { renderZulipRefs } from "./refs.js";
+import { redactOutboundText } from "./outbound-guard.js";
 import {
   isReplyPayloadNonTerminalToolErrorWarning,
   type ReplyPayload,
@@ -30,6 +31,28 @@ function truncateText(text: string, maxLength: number): string {
 
 function isAbortError(err: unknown): boolean {
   return Boolean(err && typeof err === "object" && (err as { name?: unknown }).name === "AbortError");
+}
+
+/**
+ * A delivery error belongs in the durable audit line, but the raw string can
+ * carry a credential (a URL) or the sender's email (a session key). Redact known
+ * secrets, mask emails, and truncate — while keeping the error class and status
+ * code readable, which whole-string masking would destroy (#374).
+ */
+function maskDeliveryError(
+  err: unknown,
+  ctx: { cfg: unknown; accountId?: string; apiKey?: string },
+): string {
+  const raw = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+  const redacted = redactOutboundText({
+    text: raw,
+    cfg: ctx.cfg,
+    accountId: ctx.accountId,
+    apiKey: ctx.apiKey,
+  }).text;
+  return redacted
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, (match) => maskPII(match))
+    .slice(0, 300);
 }
 
 /**
@@ -109,7 +132,23 @@ export async function dispatchZulipReply(params: {
   /** Audit hook: the deliver callback dropped a payload (`shouldSkipPayload`). */
   onDeliverSkipped?: (info: { reason: string; textLen: number; isCommandTurn: boolean }) => void;
   /** Audit hook: the run finished having delivered nothing (the "no reply sent" case). */
-  onDeliverEmpty?: (info: { elapsedMs: number; isCommandTurn: boolean }) => void;
+  onDeliverEmpty?: (info: {
+    elapsedMs: number;
+    isCommandTurn: boolean;
+    /** Present when the reason nothing was delivered was a failed send. */
+    deliveryError?: string;
+  }) => void;
+  /**
+   * Audit hook: at least one chunk landed, but a later send failed. Without
+   * this the room sees a truncated reply and the audit looks like a clean
+   * success (#374).
+   */
+  onDeliverError?: (info: {
+    error: string;
+    deliveredAny: boolean;
+    elapsedMs: number;
+    isCommandTurn: boolean;
+  }) => void;
   /**
    * Audit hook: a payload actually arrived from the host on a command turn.
    * This is what separates "the host never answered our channel" from "we
@@ -183,6 +222,7 @@ export async function dispatchZulipReply(params: {
     isCommandTurn,
     onDeliverSkipped,
     onDeliverEmpty,
+    onDeliverError,
     onDeliverPayload,
     onDeliverFallback,
     onDispatchError,
@@ -238,6 +278,14 @@ export async function dispatchZulipReply(params: {
   });
 
   let deliveredAny = false;
+  // A payload reached the deliver callback (and was not skipped). The auto-send
+  // rescue is for "the agent never called the messaging tool", not for "the send
+  // failed" — rescuing a failed send would post the same reply twice (#374).
+  let deliverAttempted = false;
+  // A send that fails must not be reported as delivered (#374): the monitor
+  // turns `!deliveredAny` into the ⚠️ + "No reply was produced" path, and the
+  // error belongs in the durable audit line rather than only a plugin log.
+  let deliveryError: unknown;
   let placeholderMessageId: string | undefined;
   let placeholderConsumed = false;
   let typingStopped = false;
@@ -291,7 +339,7 @@ export async function dispatchZulipReply(params: {
           return;
         }
 
-        deliveredAny = true;
+        deliverAttempted = true;
         zLogger?.info?.("zulip deliver callback fired", {
           accountId: account.accountId,
           messageId,
@@ -364,10 +412,20 @@ export async function dispatchZulipReply(params: {
               // UX: Edit the placeholder message for the first chunk, then send new messages for the rest.
               if (placeholderMessageId) {
                 try {
+                  // An edit mutates an existing message, so redact rather than
+                  // refuse (#373/#343). `sendMessageZulip` guards new messages;
+                  // this path used to bypass it entirely.
+                  const safeChunk = redactOutboundText({
+                    text: chunk,
+                    cfg,
+                    accountId: account.accountId,
+                    apiKey: account.apiKey,
+                  }).text;
                   await editZulipMessage(client, {
                     messageId: placeholderMessageId,
-                    content: chunk,
+                    content: safeChunk,
                   });
+                  deliveredAny = true;
                   zLogger?.info?.("zulip deliver placeholder edit ok", {
                     accountId: account.accountId,
                     messageId,
@@ -381,6 +439,7 @@ export async function dispatchZulipReply(params: {
                     accountId: account.accountId,
                     topic: resolvedTopic,
                   });
+                  deliveredAny = true;
                   zLogger?.info?.("zulip deliver fallback send ok", {
                     accountId: account.accountId,
                     messageId,
@@ -392,6 +451,7 @@ export async function dispatchZulipReply(params: {
                   accountId: account.accountId,
                   topic: resolvedTopic,
                 });
+                deliveredAny = true;
                 zLogger?.info?.("zulip deliver send ok", {
                   accountId: account.accountId,
                   messageId,
@@ -404,33 +464,36 @@ export async function dispatchZulipReply(params: {
             for (const mediaUrl of mediaUrls) {
               const caption = first ? text : "";
               first = false;
-            if (placeholderMessageId) {
-              try {
-                await editZulipMessage(client, {
-                  messageId: placeholderMessageId,
-                  content: caption,
-                });
-              } catch (err) {
-                logVerboseMessage(
-                  `zulip placeholder edit failed: ${String(err)}; falling back to new message`,
-                );
-                await sendText(to, caption, {
-                  accountId: account.accountId,
-                  mediaUrl,
-                  topic: resolvedTopic,
-                });
-              }
-            } else {
+              // Zulip cannot add an attachment by editing a message, so a media
+              // payload must be sent as a new message even when a thinking
+              // placeholder exists. Editing the placeholder alone counted as
+              // delivered while the attachment was never transmitted (#374).
               await sendText(to, caption, {
                 accountId: account.accountId,
                 mediaUrl,
                 topic: resolvedTopic,
               });
+              deliveredAny = true;
+              if (placeholderMessageId) {
+                // Best effort: do not leave the board stuck on "Thinking…".
+                // The notice carries no caption, so it cannot duplicate text or
+                // leak a credential.
+                try {
+                  await editZulipMessage(client, {
+                    messageId: placeholderMessageId,
+                    content: "📎 attachment sent",
+                  });
+                } catch (err) {
+                  logVerboseMessage(
+                    `zulip placeholder media notice failed: ${String(err)}`,
+                  );
+                }
+              }
             }
           }
-        }
         statusSink?.({ lastOutboundAt: Date.now() });
       } catch (deliverErr) {
+        deliveryError = deliverErr;
         zLogger?.error?.("zulip deliver error", {
           accountId: account.accountId,
           messageId,
@@ -510,7 +573,7 @@ export async function dispatchZulipReply(params: {
       }),
     );
   } finally {
-    if (!deliveredAny && !dispatchError) {
+    if (!deliveredAny && !deliverAttempted && !dispatchError) {
       // Fallback path: the agent ended its turn with assistant text but
       // never invoked the messaging tool. This is a common failure mode
       // for local OSS models without strong structured-tool-call training.
@@ -520,7 +583,11 @@ export async function dispatchZulipReply(params: {
       if (autoSend) {
         try {
           const dataDir = (core as any).paths?.dataDir as string | undefined;
-          const sessionKey: string | undefined = route?.sessionKey ?? route?.mainSessionKey;
+          // Use the per-topic session key the monitor resolved, not the
+          // channel-base key: matching a base prefix lets a concurrent run in a
+          // sibling topic supply the text (#379).
+          const sessionKey: string | undefined =
+            ctxPayload?.SessionKey ?? route?.sessionKey ?? route?.mainSessionKey;
           if (sessionKey && route?.agentId) {
             logVerboseMessage(
               `[zulip-fallback] triggering fallback reader startTime=${dispatchStartTime} sessionKey=${sessionKey}`,
@@ -566,35 +633,44 @@ export async function dispatchZulipReply(params: {
               );
               const sentChunks = chunks.length > 0 ? chunks : [truncatedText];
               let sent = 0;
-              for (const chunk of sentChunks) {
-                if (!chunk) continue;
-                await sendText(to, chunk, {
-                  accountId: account.accountId,
-                  topic: resolvedTopic,
-                });
-                sent += 1;
+              try {
+                for (const chunk of sentChunks) {
+                  if (!chunk) continue;
+                  await sendText(to, chunk, {
+                    accountId: account.accountId,
+                    topic: resolvedTopic,
+                  });
+                  // Count each landed chunk immediately: a later failure must
+                  // not turn a partial rescue into "nothing was delivered"
+                  // (#374).
+                  sent += 1;
+                  deliveredAny = true;
+                }
+              } finally {
+                if (sent > 0) {
+                  // Record the rescue itself: it sets `deliveredAny`, which suppresses
+                  // `deliver_empty`, so without this event the fallback path is
+                  // completely silent in the audit log (#326, cause 4).
+                  onDeliverFallback?.({
+                    textLen: truncatedText.length,
+                    chunks: sent,
+                    isCommandTurn: isCommandTurn === true,
+                  });
+                  statusSink?.({ lastOutboundAt: Date.now() });
+                  // UX: Signal that the reply was auto-sent via fallback
+                  await addReactionSafe({
+                    client,
+                    messageId,
+                    emojiName: "robot",
+                    reactionsEnabled: account.config.reactions?.enabled !== false,
+                    logVerbose: logVerboseMessage,
+                  }).catch(() => undefined);
+                }
               }
-              deliveredAny = true;
-              // Record the rescue itself: it sets `deliveredAny`, which suppresses
-              // `deliver_empty`, so without this event the fallback path is
-              // completely silent in the audit log (#326, cause 4).
-              onDeliverFallback?.({
-                textLen: truncatedText.length,
-                chunks: sent,
-                isCommandTurn: isCommandTurn === true,
-              });
-              statusSink?.({ lastOutboundAt: Date.now() });
-              // UX: Signal that the reply was auto-sent via fallback
-              await addReactionSafe({
-                client,
-                messageId,
-                emojiName: "robot",
-                reactionsEnabled: account.config.reactions?.enabled !== false,
-                logVerbose: logVerboseMessage,
-              });
             }
           }
         } catch (fbErr) {
+          deliveryError = fbErr;
           core.error?.(
             formatZulipLog("zulip auto-send fallback failed", {
               accountId: account.accountId,
@@ -612,8 +688,34 @@ export async function dispatchZulipReply(params: {
     // being enabled (default off), or the two states stay indistinguishable (#326).
     cancelled = abortSignal?.aborted === true || isAbortError(dispatchError);
     const elapsedMs = Date.now() - dispatchStartMs;
+    if (deliveryError && deliveredAny) {
+      // Partial delivery: the room has a truncated reply, so this is not a
+      // silent run, but the failure still needs a durable record.
+      onDeliverError?.({
+        error: maskDeliveryError(deliveryError, {
+          cfg,
+          accountId: account.accountId,
+          apiKey: account.apiKey,
+        }),
+        deliveredAny,
+        elapsedMs,
+        isCommandTurn: isCommandTurn === true,
+      });
+    }
     if (!cancelled && !dispatchError && !deliveredAny) {
-      onDeliverEmpty?.({ elapsedMs, isCommandTurn: isCommandTurn === true });
+      onDeliverEmpty?.({
+        elapsedMs,
+        isCommandTurn: isCommandTurn === true,
+        ...(deliveryError
+          ? {
+              deliveryError: maskDeliveryError(deliveryError, {
+                cfg,
+                accountId: account.accountId,
+                apiKey: account.apiKey,
+              }),
+            }
+          : {}),
+      });
     }
     if (dispatchError) {
       // Recorded here rather than in the catch so the audit sees one terminal event

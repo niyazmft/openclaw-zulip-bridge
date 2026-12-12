@@ -105,11 +105,21 @@ export async function handleSendAction(
   // dispatcher, so without this call the credential guard covered only one of
   // the two live send paths (#334). Guard before uploading attachments: a
   // refused send must not leave an orphan upload behind.
-  guardChannelActionSend({ text: content, accountId, cfg, source: "channel-action" });
+  //
+  // The guard must see the *whole* outbound unit, not just the body (#373):
+  // the `to` string carries the topic, and `mediaUrl`/`media` values are
+  // transmitted verbatim. Both used to be appended after this check, so a
+  // credential placed in either reached Zulip even with blockSecretLeaks on.
+  const attachmentSources = collectSendAttachmentSources(params);
+  guardChannelActionSend({
+    text: [content, to, ...attachmentSources].join("\n"),
+    accountId,
+    cfg,
+    source: "channel-action",
+  });
 
   // Attachments (#268): resolve media sources through the sandboxed upload
   // path and append the resulting links to the outgoing message.
-  const attachmentSources = collectSendAttachmentSources(params);
   const refused: string[] = [];
   const attachmentUrls = await resolveAttachmentUrls(client, attachmentSources, {
     accountId,
@@ -122,6 +132,9 @@ export async function handleSendAction(
       ? `_(${refused.length} attachment(s) refused by the upload security check)_`
       : "";
   const fullContent = [content, ...attachmentUrls, refusalNote].filter(Boolean).join("\n\n");
+  // Safety net for anything assembled after the pre-upload check: the resolved
+  // attachment links and the refusal note are part of the transmitted message.
+  guardChannelActionSend({ text: fullContent, accountId, cfg, source: "channel-action" });
 
   // The agent's `message` tool and the CLI reach Zulip through this action, not
   // through `outbound.sendText`, so this is where their sends have to be audited

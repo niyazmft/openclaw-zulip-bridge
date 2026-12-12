@@ -64,21 +64,86 @@ describe("readLatestAssistantTexts", () => {
     assert.strictEqual(result, null);
   });
 
-  test("matches when artifact sessionKey extends the provided base with ':thread:...'", async () => {
-    // route.sessionKey gives us the channel-base; the trajectory artifact
-    // uses the per-thread session key.
+  test("matches only the exact per-thread session key (#379)", async () => {
     const baseKey = "agent:main:zulip:channel:5";
     const threadKey = `${baseKey}:thread:large asian supermarkets`;
     await fs.writeFile(
       path.join(sessionsDir, "abc.trajectory.jsonl"),
       artifactsEvent({ sessionKey: threadKey, assistantTexts: ["thread reply"] }),
     );
-    const result = await readLatestAssistantTexts({
+    const exact = await readLatestAssistantTexts({
+      dataDir: tmpDir,
+      agentId: AGENT_ID,
+      sessionKey: threadKey,
+    });
+    assert.deepStrictEqual(exact, ["thread reply"]);
+
+    // The channel-base key must no longer match: that is what let any sibling
+    // topic in the same stream supply the reply.
+    const base = await readLatestAssistantTexts({
       dataDir: tmpDir,
       agentId: AGENT_ID,
       sessionKey: baseKey,
     });
-    assert.deepStrictEqual(result, ["thread reply"]);
+    assert.strictEqual(base, null, "a channel-base key must not match every sibling thread");
+  });
+
+  test("does not deliver a sibling topic's assistant text (#379)", async () => {
+    const baseKey = "agent:main:zulip:channel:5";
+    const keyA = `${baseKey}:thread:alpha`;
+    const keyB = `${baseKey}:thread:beta`;
+    await fs.writeFile(
+      path.join(sessionsDir, "abc.trajectory.jsonl"),
+      [
+        artifactsEvent({ sessionKey: keyA, assistantTexts: ["alpha answer"], ts: "2026-12-12T10:00:00.000Z" }),
+        artifactsEvent({ sessionKey: keyB, assistantTexts: ["beta answer"], ts: "2026-12-12T10:01:00.000Z" }),
+      ].join("\n"),
+    );
+    // The pre-change caller passed the channel-base key; the old prefix matcher
+    // returned alpha here. It must now return nothing.
+    const baseResult = await readLatestAssistantTexts({
+      dataDir: tmpDir,
+      agentId: AGENT_ID,
+      sessionKey: baseKey,
+    });
+    assert.strictEqual(baseResult, null);
+
+    // The exact key still resolves its own artifact.
+    const exactResult = await readLatestAssistantTexts({
+      dataDir: tmpDir,
+      agentId: AGENT_ID,
+      sessionKey: keyA,
+    });
+    assert.deepStrictEqual(exactResult, ["alpha answer"]);
+  });
+
+  test("returns the newest matching artifact across files, not the first in readdir order", async () => {
+    const older = artifactsEvent({
+      sessionKey: SESSION_KEY,
+      assistantTexts: ["older"],
+      ts: "2026-12-12T10:00:00.000Z",
+    });
+    const newer = artifactsEvent({
+      sessionKey: SESSION_KEY,
+      assistantTexts: ["newer"],
+      ts: "2026-12-12T10:05:00.000Z",
+    });
+    // Deliberately write the newer text into a file whose name sorts last.
+    await fs.writeFile(path.join(sessionsDir, "zzz-new.trajectory.jsonl"), newer);
+    await fs.writeFile(path.join(sessionsDir, "aaa-old.trajectory.jsonl"), older);
+    const result = await readLatestAssistantTexts({
+      dataDir: tmpDir,
+      agentId: AGENT_ID,
+      sessionKey: SESSION_KEY,
+      // Pin readdir order so the pre-change first-match implementation returns
+      // the older artifact deterministically on every filesystem.
+      fsImpl: {
+        readdir: async () => ["aaa-old.trajectory.jsonl", "zzz-new.trajectory.jsonl"],
+        stat: fs.stat,
+        readFile: fs.readFile,
+      } as any,
+    });
+    assert.deepStrictEqual(result, ["newer"]);
   });
 
   test("does NOT match a different base prefix that just happens to start similarly", async () => {

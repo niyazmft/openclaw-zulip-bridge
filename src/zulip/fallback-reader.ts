@@ -24,12 +24,12 @@ export type FallbackReaderOptions = {
   /** Agent id (route.agentId from the runtime). */
   agentId: string;
   /**
-   * Session key (or session-key prefix) to match. The plugin's `route`
-   * exposes the channel-base session key (e.g.
-   * `agent:main:zulip:channel:5`), but the runtime's per-thread sessions
-   * have a longer key (e.g. `agent:main:zulip:channel:5:thread:<topic>`).
-   * We accept either: artifacts match if their `sessionKey` is exactly
-   * this value OR starts with this value followed by `:`.
+   * Exact per-topic session key to match (e.g.
+   * `agent:main:zulip:channel:5:thread:<topic>`).
+   *
+   * Callers must pass the *resolved* key, not the channel-base key: a prefix
+   * match lets every other topic in the same stream match, and the first one
+   * found is delivered into the wrong topic (#379).
    */
   sessionKey: string;
   /**
@@ -57,9 +57,9 @@ export type FallbackReaderOptions = {
 };
 
 function sessionKeyMatches(artifactKey: unknown, target: string): boolean {
-  if (typeof artifactKey !== "string") return false;
-  if (artifactKey === target) return true;
-  return artifactKey.startsWith(target + ":");
+  // Exact match only. A `startsWith(target + ":")` check treated every sibling
+  // topic under the same stream as a match (#379).
+  return typeof artifactKey === "string" && artifactKey === target;
 }
 
 const DEFAULT_MAX_AGE_MS = 300_000; // kept for API compat; no longer used internally
@@ -109,6 +109,10 @@ export async function readLatestAssistantTexts(
   log?.(
     `[fallback-reader] scanning ${filesToScan.length} trajectory files (mtime filter removed)`,
   );
+
+  // The newest matching artifact wins. Returning the first match in readdir
+  // order made the result depend on filesystem ordering (#379).
+  let best: { tsMs: number; texts: string[] } | null = null;
 
   for (const { name } of filesToScan) {
     const fullPath = path.join(sessionsDir, name);
@@ -167,7 +171,11 @@ export async function readLatestAssistantTexts(
         log?.(
           `[fallback-reader] MATCH in ${name} eventTime=${event.ts} texts=${result.length}`,
         );
-        return result;
+        const tsMs = event.ts ? new Date(event.ts).getTime() : 0;
+        const eventMs = Number.isNaN(tsMs) ? 0 : tsMs;
+        if (!best || eventMs > best.tsMs) {
+          best = { tsMs: eventMs, texts: result };
+        }
       }
     }
     if (foundInFile > 0) {
@@ -177,6 +185,9 @@ export async function readLatestAssistantTexts(
     }
   }
 
+  if (best) {
+    return best.texts;
+  }
   log?.(`[fallback-reader] no match after scanning ${filesToScan.length} files`);
   return null;
 }

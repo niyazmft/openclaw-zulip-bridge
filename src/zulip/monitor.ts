@@ -1172,6 +1172,23 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
                 messageId,
                 isCommandTurn: String(info.isCommandTurn),
                 elapsedMs: String(info.elapsedMs),
+                ...(info.deliveryError ? { deliveryError: info.deliveryError } : {}),
+              });
+            },
+            onDeliverError: (info) => {
+              // Partial delivery: the reply is in the room but truncated. A
+              // clean `deliver_payload` + no further record would hide that
+              // (#374).
+              void auditLogger.log({
+                ts: new Date().toISOString(),
+                event: "deliver_partial",
+                accountId: account.accountId,
+                direction: "outbound",
+                messageId,
+                deliveredAny: String(info.deliveredAny),
+                isCommandTurn: String(info.isCommandTurn),
+                elapsedMs: String(info.elapsedMs),
+                error: info.error,
               });
             },
             onDeliverPayload: (info) => {
