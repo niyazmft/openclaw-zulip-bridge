@@ -120,14 +120,13 @@ Edit `~/.openclaw/openclaw.json`:
 {
   "channels": {
     "zulip": {
-      "accounts": [
-        {
-          "id": "default",
-          "siteUrl": "https://your-org.zulipchat.com",
+      "accounts": {
+        "default": {
+          "url": "https://your-org.zulipchat.com",
           "apiKey": "your-api-key",
           "email": "your-bot@your-org.zulipchat.com"
         }
-      ],
+      },
       "streams": ["general", "dev"],
       "chatmode": "onmessage",
       "dmPolicy": "pairing",
@@ -136,6 +135,8 @@ Edit `~/.openclaw/openclaw.json`:
   }
 }
 ```
+
+`accounts` is an object keyed by account id (not an array), and the server URL field is `url` (aliases: `site`, `realm`) — `siteUrl` is not a key. Set `channels.zulip.defaultAccount` to a key if the alphabetically first account should not be the default.
 
 `streams` and `chatmode` only decide *when* the bot answers: `groupPolicy` defaults to `"allowlist"`, so stream senders must also be named in `groupAllowFrom` (or `allowFrom`) or stream messages are dropped.
 

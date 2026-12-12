@@ -5,6 +5,10 @@ export const zulipChannelConfigUiHints = {
     label: "Zulip",
     help: "Zulip channel provider configuration for bot auth, DM/group access policy, stream monitoring, and reply behavior.",
   },
+  defaultAccount: {
+    label: "Default account",
+    help: "Account id used when no account is selected. Without it, the alphabetically first account is the default.",
+  },
   apiKey: {
     label: "Zulip API Key",
     help: "Bot API key used to authenticate Zulip API requests for this account. Keep it secret and rotate it if exposed.",

@@ -1,6 +1,9 @@
 import assert from "node:assert";
 import { test, describe, beforeEach, afterEach } from "node:test";
-import { resolveZulipAccount } from "../src/zulip/accounts.ts";
+import {
+  resolveDefaultZulipAccountId,
+  resolveZulipAccount,
+} from "../src/zulip/accounts.ts";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/channel-core";
 
 describe("resolveZulipAccount Precedence", () => {
@@ -156,5 +159,101 @@ describe("allowInsecureHttp resolution", () => {
     });
     assert.strictEqual(resolved.allowInsecureHttp, false);
     assert.strictEqual(resolved.baseUrl, undefined);
+  });
+});
+
+describe("config contract hardening (#382)", () => {
+  test("defaultAccount selects a named account instead of the first id", () => {
+    const cfg = {
+      channels: {
+        zulip: {
+          defaultAccount: "work",
+          accounts: {
+            alpha: { url: "https://a.example.com", email: "a@example.com", apiKey: "a" },
+            work: { url: "https://w.example.com", email: "w@example.com", apiKey: "w" },
+          },
+        },
+      },
+    };
+    assert.equal(resolveDefaultZulipAccountId(cfg as any), "work");
+  });
+
+  test("mixed-case account keys resolve to their own config", () => {
+    const resolved = resolveZulipAccount({
+      cfg: {
+        channels: {
+          zulip: {
+            accounts: {
+              Work: {
+                url: "https://work.example.com",
+                email: "work@example.com",
+                apiKey: "work-key",
+              },
+            },
+          },
+        },
+      } as any,
+      accountId: "work",
+    });
+    assert.equal(resolved.apiKey, "work-key");
+    assert.equal(resolved.baseUrl, "https://work.example.com");
+  });
+
+  test("invalid per-account types fail safe", () => {
+    const resolved = resolveZulipAccount({
+      cfg: {
+        channels: {
+          zulip: {
+            accounts: {
+              work: {
+                url: "https://work.example.com",
+                email: "work@example.com",
+                apiKey: "work-key",
+                maxMessagesPerMinute: "60",
+                streams: "main",
+                dmPolicy: "open",
+                enableAdminActions: "true",
+              },
+            },
+          },
+        },
+      } as any,
+      accountId: "work",
+    });
+
+    assert.equal(
+      resolved.maxMessagesPerMinute,
+      undefined,
+      "a string limit must not disable the rate limiter",
+    );
+    assert.deepEqual(resolved.streams, [], "a string stream list must fail closed");
+    assert.equal(
+      resolved.config.dmPolicy,
+      "pairing",
+      "open without a wildcard allowFrom must not open DMs",
+    );
+    assert.equal(resolved.enableAdminActions, false, "a string must not enable admin actions");
+  });
+
+  test("dmPolicy open is preserved only with a wildcard allowFrom", () => {
+    const resolved = resolveZulipAccount({
+      cfg: {
+        channels: {
+          zulip: {
+            accounts: {
+              work: {
+                url: "https://work.example.com",
+                email: "work@example.com",
+                apiKey: "work-key",
+                dmPolicy: "open",
+                allowFrom: ["*"],
+              },
+            },
+          },
+        },
+      } as any,
+      accountId: "work",
+    });
+    assert.equal(resolved.config.dmPolicy, "open");
   });
 });

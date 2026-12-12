@@ -62,6 +62,16 @@ export function listZulipAccountIds(cfg: OpenClawConfig): string[] {
 
 export function resolveDefaultZulipAccountId(cfg: OpenClawConfig): string {
   const ids = listZulipAccountIds(cfg);
+  // The host's own default-account warning tells operators to set
+  // `channels.zulip.defaultAccount`; honour it (case-insensitively, matching
+  // account resolution) instead of always taking the alphabetically first id
+  // (#382).
+  const configuredDefault = resolveZulipSection(cfg)?.defaultAccount?.trim();
+  if (configuredDefault) {
+    const normalized = configuredDefault.toLowerCase();
+    const match = ids.find((id) => id.trim().toLowerCase() === normalized);
+    if (match) return match;
+  }
   if (ids.includes(DEFAULT_ACCOUNT_ID)) {
     return DEFAULT_ACCOUNT_ID;
   }
@@ -76,7 +86,16 @@ function resolveAccountConfig(
   if (!accounts || typeof accounts !== "object") {
     return undefined;
   }
-  return accounts[accountId] as ZulipAccountConfig | undefined;
+  const direct = accounts[accountId] as ZulipAccountConfig | undefined;
+  if (direct) return direct;
+  // `listAccountIds` returns the configured key verbatim, while the host
+  // normalizes the id it starts. A mixed-case key (`Work`) therefore missed its
+  // own config and fell back to the root account (#382).
+  const normalized = accountId.trim().toLowerCase();
+  const key = Object.keys(accounts).find(
+    (candidate) => candidate.trim().toLowerCase() === normalized,
+  );
+  return key ? (accounts[key] as ZulipAccountConfig | undefined) : undefined;
 }
 
 function resolveZulipRequireMention(config: ZulipAccountConfig): boolean | undefined {
@@ -148,6 +167,67 @@ export function resolveZulipAccount(params: {
   const accountConfig = resolveAccountConfig(params.cfg, accountId) ?? {};
   const { accounts: _ignored, ...baseConfig } = (zulipSection ?? {}) as ZulipConfig;
   const merged = { ...baseConfig, ...accountConfig };
+
+  // Per-account entries are `additionalProperties: true` in the manifest, and
+  // the host validates with the manifest schema, not the runtime zod schema.
+  // A string `maxMessagesPerMinute` therefore disabled the rate limiter and a
+  // string `streams` reached `includes()` (#382). Normalise the security-
+  // relevant fields here so an unvalidated account value cannot widen the
+  // surface. An invalid type fails safe: no streams, default limits, pairing.
+  const sanitizeList = (value: unknown): Array<string | number> | undefined => {
+    if (value === undefined) return undefined;
+    if (!Array.isArray(value)) return [];
+    return value.filter(
+      (entry): entry is string | number =>
+        typeof entry === "string" || typeof entry === "number",
+    );
+  };
+  const allowFrom = sanitizeList(merged.allowFrom);
+  const groupAllowFrom = sanitizeList(merged.groupAllowFrom);
+  const hasAllowWildcard = (allowFrom ?? []).some(
+    (entry) => String(entry).trim() === "*",
+  );
+  const dmPolicy =
+    ["open", "pairing", "allowlist", "disabled"].includes(String(merged.dmPolicy)) &&
+    !(merged.dmPolicy === "open" && !hasAllowWildcard)
+      ? merged.dmPolicy
+      : "pairing";
+  const groupPolicy = ["open", "allowlist", "disabled"].includes(
+    String(merged.groupPolicy),
+  )
+    ? merged.groupPolicy
+    : "allowlist";
+  const streams =
+    merged.streams === undefined
+      ? undefined
+      : Array.isArray(merged.streams)
+        ? merged.streams.filter((stream): stream is string => typeof stream === "string")
+        : [];
+  const maxMessagesPerMinute =
+    typeof merged.maxMessagesPerMinute === "number" &&
+    Number.isFinite(merged.maxMessagesPerMinute) &&
+    merged.maxMessagesPerMinute >= 0
+      ? merged.maxMessagesPerMinute
+      : undefined;
+  const mediaMaxMb =
+    typeof merged.mediaMaxMb === "number" &&
+    Number.isFinite(merged.mediaMaxMb) &&
+    merged.mediaMaxMb > 0
+      ? merged.mediaMaxMb
+      : undefined;
+  const enableAdminActions = merged.enableAdminActions === true;
+  const sanitized: ZulipAccountConfig = {
+    ...merged,
+    allowFrom,
+    groupAllowFrom,
+    dmPolicy,
+    groupPolicy,
+    streams,
+    maxMessagesPerMinute,
+    mediaMaxMb,
+    enableAdminActions,
+  };
+
   const baseEnabled = zulipSection?.enabled !== false;
   const accountEnabled = merged.enabled !== false;
   const enabled = baseEnabled && accountEnabled;
@@ -217,8 +297,8 @@ export function resolveZulipAccount(params: {
     apiKeySource,
     emailSource,
     baseUrlSource,
-    config: merged,
-    enableAdminActions: merged.enableAdminActions,
+    config: sanitized,
+    enableAdminActions,
     chatmode: merged.chatmode,
     streamOverrides: merged.streamOverrides,
     oncharPrefixes: merged.oncharPrefixes,
@@ -227,13 +307,13 @@ export function resolveZulipAccount(params: {
     blockStreaming: merged.blockStreaming,
     blockStreamingCoalesce: merged.blockStreamingCoalesce,
     streaming: merged.streaming,
-    streams: merged.streams,
+    streams,
     autoSendOnMissingTool: merged.autoSendOnMissingTool,
     showThinkingPlaceholder: merged.showThinkingPlaceholder,
     softGate: merged.softGate,
     dmSessionTurnLimit: merged.dmSessionTurnLimit,
     enableSessionRecovery: merged.enableSessionRecovery,
-    maxMessagesPerMinute: merged.maxMessagesPerMinute,
+    maxMessagesPerMinute,
     maxMessageLength: merged.maxMessageLength,
     allowInsecureHttp,
   };

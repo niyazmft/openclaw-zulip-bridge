@@ -229,6 +229,14 @@ test("actions source: describeMessageTool returns action discovery, not channel 
   assert.equal(source.includes("getChatChannelMeta"), false);
 });
 
+test("monitor source: traceMaxContent reaches the trace manager (#382)", async () => {
+  const source = await fs.readFile(monitorPath, "utf8");
+  assert.equal(
+    source.includes("traceMaxContent: accountSection.traceMaxContent ?? account.config.traceMaxContent"),
+    true,
+  );
+});
+
 test("reply-handler source: humanDelay is set to 0", async () => {
   const source = await fs.readFile(
     path.resolve(process.cwd(), "src/zulip/reply-handler.ts"),

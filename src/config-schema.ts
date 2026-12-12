@@ -12,6 +12,10 @@ import { zulipChannelConfigUiHints } from "./config-ui-hints.js";
 
 const ZulipAccountSchema = z.object({
   name: z.string().optional(),
+  // Root-only in practice (account selection), but declared here so the
+  // runtime schema and both manifest schemas describe the same key set; the
+  // host validates against the manifest (#382).
+  defaultAccount: z.string().optional(),
   capabilities: z.array(z.string()).optional(),
   markdown: MarkdownConfigSchema.optional(),
   enabled: z.boolean().optional(),

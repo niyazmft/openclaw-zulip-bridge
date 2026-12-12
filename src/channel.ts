@@ -108,7 +108,10 @@ export const zulipPlugin = createChatChannelPlugin<ResolvedZulipAccount>({
           clearBaseFields: ["apiKey", "email", "url", "name"] as const,
         }),
       isConfigured: (account) => Boolean(account.apiKey && account.email && account.baseUrl),
-      isEnabled: (account) => true,
+      // Respect the resolved account's `enabled` flag. `() => true` made
+      // account-level `enabled: false` a no-op on the floor host and reported
+      // paused accounts as enabled on every host (#389).
+      isEnabled: (account) => account.enabled !== false,
       describeAccount: (account) => ({
         accountId: account.accountId,
         name: account.name,

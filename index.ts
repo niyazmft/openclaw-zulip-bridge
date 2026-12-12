@@ -1,6 +1,7 @@
 import { defineChannelPluginEntry } from "openclaw/plugin-sdk/channel-core";
 import { zulipPlugin } from "./src/channel.js";
 import { setZulipRuntime } from "./src/runtime.js";
+import { resolveZulipAccount } from "./src/zulip/accounts.js";
 import {
   registerToolCallTraceHooks,
   resolveToolTraceMatcher,
@@ -40,11 +41,23 @@ export default defineChannelPluginEntry({
     // Idempotent and feature-detected — the host calls registerFull twice and
     // also in tool-discovery mode, and older/other runtimes may not expose the
     // hook surface at all. Failure degrades to the #301 run-boundary trace.
+    // The hook is global (one registration for every account), so a per-account
+    // `traceToolMatcher` can only be honoured for the default account when the
+    // root key is unset. Without this it was silently ignored (#382).
+    const pluginCfg = (
+      api as { config?: { channels?: { zulip?: { traceToolMatcher?: string } } } }
+    ).config;
+    const rootMatcher = pluginCfg?.channels?.zulip?.traceToolMatcher;
+    const defaultAccountMatcher = (() => {
+      try {
+        return resolveZulipAccount({ cfg: (pluginCfg ?? {}) as never }).config
+          .traceToolMatcher;
+      } catch {
+        return undefined;
+      }
+    })();
     registerToolCallTraceHooks(api, {
-      matcher: resolveToolTraceMatcher(
-        (api as { config?: { channels?: { zulip?: { traceToolMatcher?: string } } } }).config
-          ?.channels?.zulip?.traceToolMatcher,
-      ),
+      matcher: resolveToolTraceMatcher(rootMatcher ?? defaultAccountMatcher),
       log: {
         info: (message, meta) => logger.info?.(message, meta),
         warn: (message, meta) => logger.warn?.(message, meta),
