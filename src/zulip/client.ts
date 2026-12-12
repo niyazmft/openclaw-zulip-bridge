@@ -1,5 +1,6 @@
 import path from "node:path";
 import os from "node:os";
+import { realpath } from "node:fs/promises";
 import { readSafeLocalFile } from "./fs-utils.js";
 import { formatZulipLog, delay } from "./monitor-helpers.js";
 import { getZulipRuntime } from "../runtime.js";
@@ -686,6 +687,7 @@ export type UploadRefusalReason =
   | "unauthorized-path"
   | "symlink"
   | "not-a-file"
+  | "too-large"
   | "unreadable";
 
 /** A refusal the caller should audit; the message is safe to show (no content). */
@@ -708,6 +710,7 @@ export class UploadRefusedError extends Error {
 export async function uploadZulipFile(
   client: ZulipClient,
   filePath: string,
+  opts?: { maxBytes?: number },
 ): Promise<{ url: string }> {
   const tmpDir = path.resolve(os.tmpdir());
   // Host 2026.9.2 runtimes may not expose paths.dataDir; default to the
@@ -716,9 +719,15 @@ export async function uploadZulipFile(
   const dataDir = path.resolve(rawDataDir);
   const workspaceDir = path.join(dataDir, "workspace");
 
+  // Resolve the roots themselves: on macOS `/tmp` is a symlink to
+  // `/private/tmp`, so a real path can legitimately differ from the lexical
+  // root. The *candidate* is checked against both forms.
+  const realTmpDir = await realpath(tmpDir).catch(() => tmpDir);
+  const realDataDir = await realpath(dataDir).catch(() => dataDir);
   const allowedPaths: string[] = [tmpDir + path.sep, dataDir + path.sep];
-  const isAllowedPath = (candidate: string) =>
-    allowedPaths.some((allowed) => candidate.startsWith(allowed));
+  const realAllowedPaths: string[] = [realTmpDir + path.sep, realDataDir + path.sep];
+  const isAllowedPath = (candidate: string, roots = allowedPaths) =>
+    roots.some((allowed) => candidate.startsWith(allowed));
 
   // Security: the data dir holds the gateway config, channel credentials,
   // session transcripts and the audit log, and the system tmpdir is an allowed
@@ -755,19 +764,25 @@ export async function uploadZulipFile(
     const base = path.basename(candidate).toLowerCase();
     if (!base) return false;
     if (SENSITIVE_FILE_NAMES.has(base)) return true;
+    // Backup/variant families: `openclaw.json.bak`, `trust.json.old`,
+    // `honcho-memory.json.tmp-1234` are just as sensitive as the original
+    // (#377). The old exact-name Set uploaded them.
+    if ([...SENSITIVE_FILE_NAMES].some((name) => base.startsWith(`${name}.`))) {
+      return true;
+    }
     if (base.startsWith(".env")) return true;
     if (base.includes(".audit.log")) return true;
     if (SENSITIVE_STATE_PREFIXES.some((prefix) => base.startsWith(prefix))) return true;
     return SENSITIVE_BASENAME_PARTS.some((part) => base.includes(part));
   };
 
-  const isSensitivePath = (candidate: string): boolean => {
+  const isSensitivePath = (candidate: string, root = dataDir): boolean => {
     if (isSensitiveBasename(candidate)) {
       return true;
     }
     // Directory components only apply inside the data dir; elsewhere the
     // basename rules are the whole check.
-    const rel = path.relative(dataDir, candidate);
+    const rel = path.relative(root, candidate);
     if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
       return false;
     }
@@ -790,14 +805,24 @@ export async function uploadZulipFile(
   let lastRefusal: Error | undefined;
   for (const candidate of candidates) {
     const resolved = path.resolve(candidate);
-    if (isSensitivePath(resolved)) {
+    // `O_NOFOLLOW` only refuses a symlink at the final component. Resolve the
+    // real path and validate that too, so a symlinked *intermediate* directory
+    // cannot redirect an allowed root into credentials/ or outside the roots
+    // (#377). There is a small realpath→open window for a local attacker; the
+    // atomic final-component check still applies, and this is local hardening,
+    // not a boundary against a compromised process.
+    const real = await realpath(resolved).catch(() => resolved);
+    if (isSensitivePath(resolved) || isSensitivePath(real, realDataDir)) {
       lastRefusal = new UploadRefusedError(
         "sensitive-path",
         `Refusing to upload sensitive path (config/credentials/sessions/state): ${filePath}.`,
       );
       continue;
     }
-    if (!isAllowedPath(resolved)) {
+    if (
+      !isAllowedPath(resolved) ||
+      !isAllowedPath(real, realAllowedPaths)
+    ) {
       lastRefusal = new UploadRefusedError(
         "unauthorized-path",
         `Refusing to upload file from unauthorized path: ${filePath}. ` +
@@ -806,7 +831,7 @@ export async function uploadZulipFile(
       continue;
     }
     try {
-      buffer = await readSafeLocalFile(resolved);
+      buffer = await readSafeLocalFile(resolved, opts?.maxBytes);
       resolvedPath = resolved;
       break;
     } catch (err) {
@@ -816,7 +841,9 @@ export async function uploadZulipFile(
         ? "symlink"
         : /Only regular files/.test(message)
           ? "not-a-file"
-          : "unreadable";
+          : /too large/.test(message)
+            ? "too-large"
+            : "unreadable";
       lastRefusal = err instanceof Error ? err : new Error(message);
       (lastRefusal as { reason?: UploadRefusalReason }).reason ??= reason;
     }

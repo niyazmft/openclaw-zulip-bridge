@@ -69,6 +69,9 @@ test("monitor regression: engagement is consulted before the policy gate (#349)"
   assert.match(source, /isBotSender\(/);
   assert.match(source, /isStopPhrase\(/);
   assert.match(source, /TopicEngagementStore/);
-  // The bot must never engage a topic.
-  assert.match(source, /engagementTargetKey && !botSender/);
+  // The bot must never engage a topic, and a soft-gated message must not either
+  // (#388). The shared helper is unit-tested in policy.test.ts.
+  assert.match(source, /shouldEngageTopic\(/);
+  assert.match(source, /botSender,/);
+  assert.match(source, /observed: policyResult\.observed === true/);
 });

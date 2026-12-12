@@ -235,7 +235,7 @@ export async function sendMessageZulip(
           tempFilePath = await writeTempFile(fetched.buffer, filename);
           tempFileCleanup = true;
         }
-        const upload = await uploadZulipFile(client, tempFilePath);
+        const upload = await uploadZulipFile(client, tempFilePath, { maxBytes });
         mediaUrl = upload.url;
         if (tempFileCleanup && tempFilePath) {
           await fsPromises.unlink(tempFilePath).catch(() => undefined);
@@ -251,7 +251,10 @@ export async function sendMessageZulip(
         const localPath = mediaUrl.startsWith("file://")
           ? fileURLToPath(mediaUrl)
           : mediaUrl;
-        const upload = await uploadZulipFile(client, localPath);
+        const upload = await uploadZulipFile(client, localPath, {
+          // A named local path used to bypass the media cap entirely (#377).
+          maxBytes: (cfg.agents?.defaults?.mediaMaxMb ?? 5) * 1024 * 1024,
+        });
         mediaUrl = upload.url;
       } catch (err) {
         zulipLogger?.info?.("zulip outbound security warning: rejected local mediaUrl", {

@@ -118,7 +118,7 @@ test("run boundary: starts a trace in the reply's topic and finalizes it on succ
   assert.equal(posts[0].target.to, "stream:main:general");
   assert.equal(posts[0].target.topic, "general");
   assert.equal(posts[0].target.accountId, "default");
-  assert.match(posts[0].content, /^\*\*Working\*\* — fix the failing test/);
+  assert.match(posts[0].content, /^\*\*Working\*\* — `fix the failing test`/);
 
   await manager.settle(manager.list()[0].id);
   assert.equal(edits.length, 1);

@@ -95,6 +95,63 @@ export function decidePolicy(ctx: PolicyContext): PolicyResult {
 }
 
 /**
+ * The `onchar` gate runs after `decidePolicy`, so it must exempt the cases the
+ * policy just allowed: an engaged follow-up and a soft-gated observed message
+ * (#388). Otherwise engagement can never produce a follow-up in an onchar
+ * stream, and `softGate` silently drops every unaddressed message there.
+ */
+export function oncharGateDrops(params: {
+  enabled: boolean;
+  isReactionTrigger: boolean;
+  oncharTriggered: boolean;
+  wasMentioned: boolean;
+  isControlCommand: boolean;
+  engagedFollowUp: boolean;
+  observed: boolean;
+}): boolean {
+  return (
+    params.enabled &&
+    !params.isReactionTrigger &&
+    !params.oncharTriggered &&
+    !params.wasMentioned &&
+    !params.isControlCommand &&
+    !params.engagedFollowUp &&
+    !params.observed
+  );
+}
+
+/**
+ * A soft-gated message is unaddressed traffic; it must not open an engagement
+ * window, or every later unaddressed message loses its observed marker (#388).
+ */
+export function shouldEngageTopic(params: {
+  enabled: boolean;
+  hasTarget: boolean;
+  botSender: boolean;
+  observed: boolean;
+}): boolean {
+  return params.enabled && params.hasTarget && !params.botSender && !params.observed;
+}
+
+/**
+ * Channel-message control-command authorisation.
+ *
+ * The host's gate is satisfied by *any* configured authorizer, and the plugin
+ * passes a DM list that includes the pairing store. For a channel message that
+ * made a DM-paired stranger command-authorized in a stream when `groupPolicy`
+ * was `open` (#378/#335). A channel command therefore requires the host gate
+ * **and** a static config grant: membership in the stream allowlist or the
+ * configured DM allowlist. A store-only match never qualifies.
+ */
+export function isChannelCommandAuthorized(params: {
+  gateAuthorized: boolean;
+  groupAllowed: boolean;
+  staticDmAllowed: boolean;
+}): boolean {
+  return params.gateAuthorized && (params.groupAllowed || params.staticDmAllowed);
+}
+
+/**
  * Resolves the effective DM and stream allowlists (#335).
  *
  * A DM pairing approval is stored in the pairing store, and that store used to

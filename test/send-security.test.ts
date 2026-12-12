@@ -20,5 +20,5 @@ test("local mediaUrl policy moved to uploadZulipFile allowlist (#268)", async ()
   // The silent drop must NOT come back.
   assert.equal(source.includes("rejected non-http mediaUrl"), false);
   // Local paths go through the sandboxed uploader.
-  assert.equal(source.includes("uploadZulipFile(client, localPath)"), true);
+  assert.equal(source.includes("uploadZulipFile(client, localPath"), true);
 });

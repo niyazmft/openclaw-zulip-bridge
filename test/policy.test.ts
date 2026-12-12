@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decidePolicy, resolveEffectiveAllowlists } from "../src/zulip/policy.ts";
+import {
+  decidePolicy,
+  isChannelCommandAuthorized,
+  oncharGateDrops,
+  resolveEffectiveAllowlists,
+  shouldEngageTopic,
+} from "../src/zulip/policy.ts";
 
 test("Policy Logic: DM - open allows everyone", () => {
   const result = decidePolicy({
@@ -394,6 +400,44 @@ test("soft gate does not mark an addressed message", () => {
   assert.notEqual(engaged.observed, true);
 });
 
+test("a pairing-only sender is not command-authorized in a stream (#378)", () => {
+  // The host gate is true because the store-widened DM list matched, but there
+  // is no static DM grant and no stream grant: a pairing approval must not
+  // authorise `/new` in a stream.
+  assert.equal(
+    isChannelCommandAuthorized({
+      gateAuthorized: true,
+      groupAllowed: false,
+      staticDmAllowed: false,
+    }),
+    false,
+  );
+  assert.equal(
+    isChannelCommandAuthorized({
+      gateAuthorized: true,
+      groupAllowed: true,
+      staticDmAllowed: false,
+    }),
+    true,
+  );
+  assert.equal(
+    isChannelCommandAuthorized({
+      gateAuthorized: true,
+      groupAllowed: false,
+      staticDmAllowed: true,
+    }),
+    true,
+  );
+  assert.equal(
+    isChannelCommandAuthorized({
+      gateAuthorized: false,
+      groupAllowed: true,
+      staticDmAllowed: true,
+    }),
+    false,
+  );
+});
+
 test("soft gate is a dispatch decision, never an authorisation bypass", () => {
   const allowlisted = decidePolicy(
     groupCtx({
@@ -408,4 +452,47 @@ test("soft gate is a dispatch decision, never an authorisation bypass", () => {
     groupCtx({ softGate: true, isControlCommand: true }),
   );
   assert.equal(command.shouldDrop, true, "an unauthorised control command still drops");
+});
+
+test("the onchar gate exempts engaged and observed traffic (#388)", () => {
+  const base = {
+    enabled: true,
+    isReactionTrigger: false,
+    oncharTriggered: false,
+    wasMentioned: false,
+    isControlCommand: false,
+    engagedFollowUp: false,
+    observed: false,
+  };
+  assert.equal(oncharGateDrops(base), true, "plain unaddressed onchar traffic drops");
+  assert.equal(oncharGateDrops({ ...base, engagedFollowUp: true }), false);
+  assert.equal(oncharGateDrops({ ...base, observed: true }), false);
+  assert.equal(oncharGateDrops({ ...base, wasMentioned: true }), false);
+  assert.equal(oncharGateDrops({ ...base, isControlCommand: true }), false);
+  assert.equal(oncharGateDrops({ ...base, isReactionTrigger: true }), false);
+  assert.equal(oncharGateDrops({ ...base, oncharTriggered: true }), false);
+  assert.equal(oncharGateDrops({ ...base, enabled: false }), false);
+});
+
+test("a soft-gated message does not engage the topic (#388)", () => {
+  assert.equal(
+    shouldEngageTopic({ enabled: true, hasTarget: true, botSender: false, observed: false }),
+    true,
+  );
+  assert.equal(
+    shouldEngageTopic({ enabled: true, hasTarget: true, botSender: false, observed: true }),
+    false,
+  );
+  assert.equal(
+    shouldEngageTopic({ enabled: true, hasTarget: true, botSender: true, observed: false }),
+    false,
+  );
+  assert.equal(
+    shouldEngageTopic({ enabled: false, hasTarget: true, botSender: false, observed: false }),
+    false,
+  );
+  assert.equal(
+    shouldEngageTopic({ enabled: true, hasTarget: false, botSender: false, observed: false }),
+    false,
+  );
 });

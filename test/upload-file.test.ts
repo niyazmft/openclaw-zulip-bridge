@@ -296,7 +296,8 @@ test("send source: local mediaUrl attempts sandboxed upload instead of silent dr
     "utf8",
   );
   assert.equal(src.includes("rejected local mediaUrl"), true);
-  assert.equal(src.includes("uploadZulipFile(client, localPath)"), true);
+  assert.equal(src.includes("uploadZulipFile(client, localPath"), true);
+  assert.equal(src.includes("maxBytes"), true, "the local path honours mediaMaxMb (#377)");
   // Keep file:// handling present.
   assert.equal(src.includes("fileURLToPath(mediaUrl)"), true);
 });
