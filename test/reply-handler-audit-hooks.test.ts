@@ -18,7 +18,12 @@ import { dispatchZulipReply } from "../src/zulip/reply-handler.js";
  * `reply-handler-trace.test.ts`. `deliverText` undefined means the host never calls
  * the deliver callback; a string (including "") makes it deliver once.
  */
-function makeCore(options?: { dispatchError?: unknown; deliverText?: string }) {
+function makeCore(options?: {
+  dispatchError?: unknown;
+  deliverText?: string;
+  deliverPayload?: Record<string, unknown>;
+  chunks?: string[];
+}) {
   const noopLogger = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
   return {
     logging: { getChildLogger: () => noopLogger, shouldLogVerbose: () => false },
@@ -35,7 +40,9 @@ function makeCore(options?: { dispatchError?: unknown; deliverText?: string }) {
         }),
         dispatchReplyFromConfig: async ({ dispatcher }: any) => {
           if (options?.dispatchError) throw options.dispatchError;
-          if (options?.deliverText !== undefined) {
+          if (options?.deliverPayload) {
+            await dispatcher.deliver(options.deliverPayload);
+          } else if (options?.deliverText !== undefined) {
             await dispatcher.deliver({ text: options.deliverText });
           }
         },
@@ -43,7 +50,7 @@ function makeCore(options?: { dispatchError?: unknown; deliverText?: string }) {
       text: {
         convertMarkdownTables: (text: string) => text,
         resolveChunkMode: () => "length",
-        chunkMarkdownTextWithMode: (text: string) => [text],
+        chunkMarkdownTextWithMode: (text: string) => options?.chunks ?? [text],
         resolveMarkdownTableMode: () => "off",
       },
       activity: { record: () => {} },
@@ -140,6 +147,8 @@ test("deliver_empty does not fire when a payload was delivered", async () => {
   await dispatchZulipReply(
     makeParams({
       core: makeCore({ deliverText: "here is the answer" }),
+      // A payload reaching the channel is not delivery; the send has to succeed.
+      sendText: async () => ({ messageId: "m-1", channelId: "1" }),
       onDeliverEmpty: (info: any) => calls.push(info),
     }),
   );
@@ -273,6 +282,221 @@ test("deliver_fallback does not fire when the host delivered normally", async ()
   assert.deepEqual(fallbackCalls, [], "no rescue happened, so nothing to report");
 });
 
+// ── #374: a failed send must not be reported as delivered ───────────────────
+
+test("a failed send is not reported as delivered (#374)", async () => {
+  const emptyCalls: Array<{ deliveryError?: string }> = [];
+  const result = await dispatchZulipReply(
+    makeParams({
+      core: makeCore({ deliverText: "the answer" }),
+      sendText: async () => {
+        throw new Error("Zulip API 500: send failed");
+      },
+      onDeliverEmpty: (info: any) => emptyCalls.push(info),
+    }),
+  );
+
+  assert.equal(result.deliveredAny, false, "nothing landed, so nothing was delivered");
+  assert.equal(emptyCalls.length, 1, "the failed run must be audited as empty");
+  assert.match(String(emptyCalls[0].deliveryError), /Zulip API 500/);
+});
+
+test("a partial send failure is audited as deliver_partial (#374)", async () => {
+  const partialCalls: any[] = [];
+  const emptyCalls: unknown[] = [];
+  let attempt = 0;
+  const result = await dispatchZulipReply(
+    makeParams({
+      core: makeCore({ deliverText: "two chunks", chunks: ["one", "two"] }),
+      sendText: async () => {
+        attempt += 1;
+        if (attempt === 2) throw new Error("Zulip API 500: second chunk failed");
+        return { messageId: `m-${attempt}`, channelId: "1" };
+      },
+      onDeliverError: (info: any) => partialCalls.push(info),
+      onDeliverEmpty: (info: any) => emptyCalls.push(info),
+    }),
+  );
+
+  assert.equal(result.deliveredAny, true, "the first chunk landed");
+  assert.equal(partialCalls.length, 1, "the failed second chunk must be audited");
+  assert.match(String(partialCalls[0].error), /Zulip API 500/);
+  assert.equal(partialCalls[0].deliveredAny, true);
+  assert.deepEqual(emptyCalls, [], "this is not an empty run");
+});
+
+test("a failed send does not trigger the trajectory rescue (#374)", async () => {
+  let readerCalled = false;
+  const result = await dispatchZulipReply(
+    makeParams({
+      core: makeCore({ deliverText: "the answer" }),
+      route: {
+        sessionKey: "zulip:default:stream:1",
+        mainSessionKey: "zulip:default:stream:1",
+        agentId: "enkidu",
+      },
+      sendText: async () => {
+        throw new Error("Zulip API 500: send failed");
+      },
+      fallbackReader: async () => {
+        readerCalled = true;
+        return ["rescued answer"];
+      },
+    }),
+  );
+
+  assert.equal(readerCalled, false, "a failed send must not be rescued into a duplicate reply");
+  assert.equal(result.deliveredAny, false);
+});
+
+test("a failed rescue carries its delivery error (#374)", async () => {
+  const emptyCalls: any[] = [];
+  const { params } = makeFallbackParams({
+    sendText: async () => {
+      throw new Error("Zulip API 500: rescue failed");
+    },
+    onDeliverEmpty: (info: any) => emptyCalls.push(info),
+  });
+
+  const result = await dispatchZulipReply(params);
+
+  assert.equal(result.deliveredAny, false);
+  assert.equal(emptyCalls.length, 1);
+  assert.match(String(emptyCalls[0].deliveryError), /rescue failed/);
+});
+
+test("a partial rescue send is recorded as delivered and audited (#374)", async () => {
+  const fallbackCalls: any[] = [];
+  const partialCalls: any[] = [];
+  let attempt = 0;
+  const { params } = makeFallbackParams({
+    core: makeCore({ chunks: ["one", "two"] }),
+    sendText: async () => {
+      attempt += 1;
+      if (attempt === 2) throw new Error("Zulip API 500: second rescue chunk failed");
+      return { messageId: `m-${attempt}`, channelId: "1" };
+    },
+    onDeliverFallback: (info: any) => fallbackCalls.push(info),
+    onDeliverError: (info: any) => partialCalls.push(info),
+  });
+
+  const result = await dispatchZulipReply(params);
+
+  assert.equal(result.deliveredAny, true, "the first rescue chunk landed");
+  assert.equal(fallbackCalls.length, 1, "the partial rescue is still recorded");
+  assert.equal(fallbackCalls[0].chunks, 1);
+  assert.equal(partialCalls.length, 1, "the failed second chunk is audited");
+  assert.match(String(partialCalls[0].error), /second rescue chunk/);
+});
+
+// ── #379: the fallback must use the resolved per-topic key ──────────────────
+
+test("fallback reads the resolved per-topic session key, not the channel base (#379)", async () => {
+  let captured: string | undefined;
+  const { params } = makeFallbackParams({
+    route: {
+      sessionKey: "zulip:default:stream:1",
+      mainSessionKey: "zulip:default:stream:1",
+      agentId: "enkidu",
+    },
+    ctxPayload: { Body: "x", SessionKey: "zulip:default:stream:1:thread:alpha" },
+    fallbackReader: async (opts: any) => {
+      captured = opts.sessionKey;
+      return ["answer from alpha"];
+    },
+  });
+
+  await dispatchZulipReply(params);
+
+  assert.equal(captured, "zulip:default:stream:1:thread:alpha");
+});
+
+// ── #373: the thinking-placeholder edit is guarded too ──────────────────────
+
+test("a reply delivered through the thinking placeholder is redacted (#373)", async () => {
+  const secret = "SUPERSECRET-value-abcdef123456";
+  const patches: Array<{ path: string; body: string }> = [];
+  const client = {
+    request: async (requestPath: string, init: any) => {
+      if (String(requestPath).startsWith("/messages/")) {
+        patches.push({ path: String(requestPath), body: String(init?.body ?? "") });
+      }
+      return { result: "success" };
+    },
+  };
+
+  const result = await dispatchZulipReply(
+    makeParams({
+      cfg: { channels: { zulip: { apiKey: secret } } },
+      account: { accountId: "default", config: { blockSecretLeaks: true }, apiKey: secret },
+      client,
+      placeholderMessageIdPromise: Promise.resolve("42"),
+      core: makeCore({ deliverText: `here is the key ${secret}` }),
+      sendText: async () => {
+        throw new Error("must not send a second message when the placeholder edit works");
+      },
+    }),
+  );
+
+  assert.equal(result.deliveredAny, true);
+  assert.equal(patches.length, 1, "one placeholder edit");
+  assert.equal(patches[0].path, "/messages/42");
+  assert.equal(
+    patches[0].body.includes(secret),
+    false,
+    "the PATCH body must not carry the credential",
+  );
+  assert.match(decodeURIComponent(patches[0].body), /\[redacted\]/);
+});
+
+test("a media payload is sent, and the placeholder never carries the caption (#373/#374)", async () => {
+  const secret = "SUPERSECRET-value-abcdef123456";
+  const patches: Array<{ path: string; body: string }> = [];
+  const sends: Array<{ text: string; mediaUrl?: string }> = [];
+  const client = {
+    request: async (requestPath: string, init: any) => {
+      if (String(requestPath).startsWith("/messages/")) {
+        patches.push({ path: String(requestPath), body: String(init?.body ?? "") });
+      }
+      return { result: "success" };
+    },
+  };
+
+  const result = await dispatchZulipReply(
+    makeParams({
+      cfg: { channels: { zulip: { apiKey: secret } } },
+      account: { accountId: "default", config: { blockSecretLeaks: true }, apiKey: secret },
+      client,
+      placeholderMessageIdPromise: Promise.resolve("77"),
+      core: makeCore({
+        deliverPayload: {
+          text: `caption with ${secret}`,
+          mediaUrl: "https://example.com/picture.png",
+        },
+      }),
+      sendText: async (_to: string, text: string, opts: any) => {
+        sends.push({ text, mediaUrl: opts?.mediaUrl });
+        return { messageId: "m-media", channelId: "1" };
+      },
+    }),
+  );
+
+  assert.equal(result.deliveredAny, true);
+  // The attachment must actually be transmitted: editing the placeholder alone
+  // used to count as delivered without sending it (#374).
+  assert.equal(sends.length, 1, "one media message");
+  assert.equal(sends[0].mediaUrl, "https://example.com/picture.png");
+  // The caption goes through `sendText` (guarded by sendMessageZulip in
+  // production); the placeholder edit carries only a notice.
+  assert.equal(patches.length, 1, "one placeholder notice");
+  assert.equal(patches[0].path, "/messages/77");
+  assert.equal(patches[0].body.includes(secret), false);
+  assert.match(
+    decodeURIComponent(patches[0].body.replace(/\+/g, " ")),
+    /attachment sent/,
+  );
+});
+
 // ── Failed runs ─────────────────────────────────────────────────────────────
 
 test("dispatch_failed fires when the run errors, so silence is attributable", async () => {
@@ -332,7 +556,12 @@ test("the run boundary reports whether anything was delivered", async () => {
   assert.equal(empty.cancelled, false);
 
   const delivered = await dispatchZulipReply(
-    makeParams({ core: makeCore({ deliverText: "an answer" }) }),
+    makeParams({
+      core: makeCore({ deliverText: "an answer" }),
+      // `deliveredAny` now means a chunk actually landed, so the test has to
+      // provide the sender that makes it land (#374).
+      sendText: async () => ({ messageId: "m-1", channelId: "1" }),
+    }),
   );
   assert.equal(delivered.deliveredAny, true);
 });

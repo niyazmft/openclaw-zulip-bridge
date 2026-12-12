@@ -132,9 +132,11 @@ test("run boundary: a delivered run is summarized without the no-reply note", as
   const { io, edits } = makeTraceIo();
   const manager = makeManager(io);
   const params = makeParams({
-    core: makeCore({ deliverText: "" }),
+    core: makeCore({ deliverText: "an answer" }),
+    // Delivered means a chunk actually landed (#374).
+    sendText: async () => ({ messageId: "m-1", channelId: "1" }),
     traceManager: manager,
-    traceTitle: "empty reply",
+    traceTitle: "delivered reply",
   });
 
   await dispatchZulipReply(params);
