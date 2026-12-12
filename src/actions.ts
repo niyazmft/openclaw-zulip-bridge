@@ -3,7 +3,6 @@ import {
   type ChannelMessageActionName,
 } from "openclaw/plugin-sdk/channel-core";
 import { resolveZulipAccount } from "./zulip/accounts.js";
-import { zulipChannelMeta } from "./channel.js";
 import { resolveZulipClient, providerId } from "./actions-utils.js";
 import { handleSendAction } from "./actions-send.js";
 import {
@@ -23,35 +22,44 @@ import {
 } from "./actions-admin.js";
 import { handleUploadFileAction } from "./actions-upload.js";
 
+/**
+ * The plugin's message-tool surface. `describeMessageTool` must return this
+ * shape — the host reads `described.actions` and never calls `listActions`
+ * (#376). Returning `ChannelMeta` here made the action enum empty on a
+ * Zulip-only host and let other channels' actions be dispatched at Zulip on a
+ * multi-channel host.
+ */
+function listZulipActions(cfg: unknown): ChannelMessageActionName[] {
+  const accounts = [
+    resolveZulipAccount({ cfg: (cfg ?? {}) as never }),
+  ].filter((account) => Boolean(account.apiKey && account.email && account.baseUrl));
+  if (accounts.length === 0) {
+    return [];
+  }
+  const actions = new Set<ChannelMessageActionName>([
+    "send",
+    "read",
+    "channel-list",
+    "channel-create",
+    "channel-edit",
+    "channel-delete",
+    "react",
+    "edit",
+    "delete",
+    "search",
+    "member-info",
+    "pin",
+    "unpin",
+    "upload-file",
+  ]);
+  return Array.from(actions);
+}
+
 export const zulipMessageActions: ChannelMessageActionAdapter = {
-  describeMessageTool: () => {
-    return zulipChannelMeta;
-  },
-  listActions: ({ cfg }) => {
-    const accounts = [resolveZulipAccount({ cfg })].filter((account) =>
-      Boolean(account.apiKey && account.email && account.baseUrl),
-    );
-    if (accounts.length === 0) {
-      return [];
-    }
-    const actions = new Set<ChannelMessageActionName>([
-      "send",
-      "read",
-      "channel-list",
-      "channel-create",
-      "channel-edit",
-      "channel-delete",
-      "react",
-      "edit",
-      "delete",
-      "search",
-      "member-info",
-      "pin",
-      "unpin",
-      "upload-file",
-    ]);
-    return Array.from(actions);
-  },
+  describeMessageTool: (params) => ({
+    actions: listZulipActions(params?.cfg),
+  }),
+  listActions: ({ cfg }) => listZulipActions(cfg),
   extractToolSend: ({ args }) => {
     const action = typeof args.action === "string" ? args.action.trim() : "";
     if (action !== "send") {
@@ -96,7 +104,7 @@ export const zulipMessageActions: ChannelMessageActionAdapter = {
     }
 
     if (action === "read") {
-      return handleReadAction(client, params);
+      return handleReadAction(client, params, accountId ?? account.accountId, cfg);
     }
 
     if (action === "react") {
@@ -116,7 +124,7 @@ export const zulipMessageActions: ChannelMessageActionAdapter = {
     }
 
     if (action === "search") {
-      return handleSearchAction(client, params);
+      return handleSearchAction(client, params, accountId ?? account.accountId, cfg);
     }
 
     throw new Error(`Action ${action} is not supported for provider ${providerId}.`);

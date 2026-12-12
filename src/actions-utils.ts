@@ -13,6 +13,7 @@ import {
   zulipBaseUrlError,
 } from "./zulip/client.js";
 import type { ZulipClient } from "./zulip/client.js";
+import { parseZulipTarget } from "./zulip/targets.js";
 
 export const providerId = "zulip";
 export const MAX_STRING_LENGTH = 10000;
@@ -78,30 +79,30 @@ export function splitStreamTarget(raw: string): StreamTarget {
     throw new Error("Stream is required for Zulip channel actions.");
   }
 
+  // Prefixed targets use the shared grammar (#375). The canonical
+  // `stream:NAME:TOPIC` form now parses correctly, and a topic containing ':',
+  // '#' or '/' keeps every character after the first separator.
   const lower = trimmed.toLowerCase();
-  let candidate = trimmed;
-  if (lower.startsWith("stream:")) {
-    candidate = trimmed.slice("stream:".length).trim();
-  } else if (trimmed.startsWith("#")) {
-    candidate = trimmed.slice(1).trim();
-  }
-
-  if (!candidate) {
-    throw new Error("Stream name is required for Zulip channel actions.");
-  }
-
-  let stream = candidate;
-  let topic: string | undefined;
-  const topicMatch = /(?:^|\s)topic:\s*(.+)$/i.exec(candidate);
-  if (topicMatch) {
-    stream = candidate.slice(0, topicMatch.index).trim();
-    topic = topicMatch[1].trim();
-  } else {
-    const sepIndex = candidate.search(/[\/#]/);
-    if (sepIndex > -1) {
-      stream = candidate.slice(0, sepIndex).trim();
-      topic = candidate.slice(sepIndex + 1).trim();
+  if (lower.startsWith("stream:") || trimmed.startsWith("#")) {
+    const parsed = parseZulipTarget(trimmed);
+    if (parsed.kind !== "stream") {
+      throw new Error("Stream target expected for Zulip channel actions.");
     }
+    assertStringLength(parsed.stream, "stream", MAX_STRING_LENGTH);
+    if (parsed.topic) {
+      assertStringLength(parsed.topic, "topic", MAX_STRING_LENGTH);
+    }
+    return { stream: parsed.stream, topic: parsed.topic };
+  }
+
+  // Bare input: keep the legacy `topic:` form, otherwise the whole string is
+  // the stream name. A bare name containing ':' or '/' is not split.
+  let stream = trimmed;
+  let topic: string | undefined;
+  const topicMatch = /(?:^|\s)topic:\s*(.+)$/i.exec(trimmed);
+  if (topicMatch) {
+    stream = trimmed.slice(0, topicMatch.index).trim();
+    topic = topicMatch[1].trim();
   }
 
   if (!stream) {
@@ -122,43 +123,24 @@ export function parseSendTarget(raw: string): SendTarget {
     throw new Error("Recipient is required for Zulip sends.");
   }
 
-  const lower = trimmed.toLowerCase();
-  if (lower.startsWith("stream:")) {
-    const rest = trimmed.slice("stream:".length).trim();
-    if (!rest) {
-      throw new Error("Stream name is required for Zulip sends.");
+  const parsed = parseZulipTarget(trimmed);
+  if (parsed.kind === "user") {
+    for (const email of parsed.emails) {
+      assertStringLength(email, "email", MAX_STRING_LENGTH);
     }
-    const sepIndex = rest.indexOf(":");
-    if (sepIndex === -1) {
-      throw new Error("Topic is required for Zulip stream sends.");
-    }
-    const stream = rest.slice(0, sepIndex).trim();
-    const topic = rest.slice(sepIndex + 1).trim();
-    if (!stream) {
-      throw new Error("Stream name is required for Zulip sends.");
-    }
-    if (!topic) {
-      throw new Error("Topic is required for Zulip stream sends.");
-    }
-    assertStringLength(stream, "stream", MAX_STRING_LENGTH);
-    assertStringLength(topic, "topic", MAX_STRING_LENGTH);
-    return { kind: "stream", stream, topic };
+    return { kind: "user", emails: parsed.emails };
   }
 
-  if (lower.startsWith("user:")) {
-    const emails = trimmed
-      .slice("user:".length)
-      .split(",")
-      .map((part) => part.trim())
-      .filter(Boolean);
-    if (emails.length === 0) {
-      throw new Error("Email is required for Zulip direct messages.");
-    }
-    for (const email of emails) assertStringLength(email, "email", MAX_STRING_LENGTH);
-    return { kind: "user", emails };
+  const stream = parsed.stream.trim();
+  // A topic is optional in the hint (`stream:NAME[:topic]`); Zulip's stream
+  // send needs one, so use the same default the send path uses.
+  const topic = (parsed.topic ?? "general").trim();
+  if (!stream) {
+    throw new Error("Stream name is required for Zulip sends.");
   }
-
-  throw new Error("Invalid Zulip send target; use stream:{stream}:{topic} or user:{email}.");
+  assertStringLength(stream, "stream", MAX_STRING_LENGTH);
+  assertStringLength(topic, "topic", MAX_STRING_LENGTH);
+  return { kind: "stream", stream, topic };
 }
 
 export function assertStringLength(value: string, field: string, max = MAX_STRING_LENGTH): void {

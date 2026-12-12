@@ -1157,11 +1157,15 @@ export async function updateZulipMessageFlag(
     op: "add" | "remove";
   },
 ): Promise<void> {
-  // Convert messageId to integer
-  const messageIdInt =
-    typeof params.messageId === "number" ? params.messageId : parseInt(params.messageId, 10);
-  if (isNaN(messageIdInt)) {
-    throw new Error(`Invalid messageId: ${params.messageId}`);
+  // Strict integer conversion: `parseInt("123abc")` silently starred message
+  // 123, and exponent/negative/out-of-safe-range ids mutated the wrong message
+  // or failed with a confusing API error (#381).
+  const rawId = params.messageId;
+  const messageIdInt = typeof rawId === "number" ? rawId : Number(String(rawId).trim());
+  const shapeValid =
+    typeof rawId === "number" || /^\d+$/.test(String(rawId).trim());
+  if (!shapeValid || !Number.isSafeInteger(messageIdInt) || messageIdInt <= 0) {
+    throw new Error(`Invalid messageId: ${rawId}`);
   }
   const body = new URLSearchParams({
     messages: JSON.stringify([messageIdInt]),

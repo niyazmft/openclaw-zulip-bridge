@@ -18,6 +18,7 @@ import {
 import { maskPII } from "./monitor-helpers.js";
 import { renderZulipRefs } from "./refs.js";
 import { auditMediaUploadBlocked } from "./outbound-audit.js";
+import { parseZulipTarget, type ZulipTarget } from "./targets.js";
 
 export type ZulipSendOpts = {
   apiKey?: string;
@@ -34,10 +35,6 @@ export type ZulipSendResult = {
   messageId: string;
   channelId: string;
 };
-
-type ZulipTarget =
-  | { kind: "stream"; stream: string; topic?: string }
-  | { kind: "user"; emails: string[] };
 
 const DEFAULT_TOPIC = "general";
 
@@ -131,61 +128,6 @@ async function writeTempFile(buffer: Buffer, filename: string): Promise<string> 
   return filePath;
 }
 
-function parseZulipTarget(raw: string): ZulipTarget {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    throw new Error("Recipient is required for Zulip sends");
-  }
-  const lower = trimmed.toLowerCase();
-  if (lower.startsWith("stream:")) {
-    const rest = trimmed.slice("stream:".length).trim();
-    if (!rest) {
-      throw new Error("Stream name is required for Zulip sends");
-    }
-    const [stream, topic] = rest.split(/[:#/]/);
-    return { kind: "stream", stream: stream.trim(), topic: topic?.trim() };
-  }
-  const parseUserList = (raw: string): string[] =>
-    raw
-      .split(",")
-      .map((part) => part.trim())
-      .filter(Boolean);
-
-  if (lower.startsWith("user:") || lower.startsWith("dm:")) {
-    const emails = parseUserList(trimmed.slice(trimmed.indexOf(":") + 1));
-    if (emails.length === 0) {
-      throw new Error("Email is required for Zulip direct messages");
-    }
-    return { kind: "user", emails };
-  }
-  if (lower.startsWith("zulip:")) {
-    const emails = parseUserList(trimmed.slice("zulip:".length));
-    if (emails.length === 0) {
-      throw new Error("Email is required for Zulip direct messages");
-    }
-    return { kind: "user", emails };
-  }
-  if (trimmed.startsWith("@")) {
-    const emails = parseUserList(trimmed.slice(1));
-    if (emails.length === 0) {
-      throw new Error("Email is required for Zulip direct messages");
-    }
-    return { kind: "user", emails };
-  }
-  if (trimmed.startsWith("#")) {
-    const rest = trimmed.slice(1).trim();
-    const [stream, topic] = rest.split(/[:#/]/);
-    if (!stream) {
-      throw new Error("Stream name is required for Zulip sends");
-    }
-    return { kind: "stream", stream: stream.trim(), topic: topic?.trim() };
-  }
-  if (trimmed.includes("@")) {
-    return { kind: "user", emails: [trimmed] };
-  }
-  return { kind: "stream", stream: trimmed };
-}
-
 /**
  * Sends a message to a Zulip stream or user.
  * Security: This function implements "read-and-send" hardening by:
@@ -227,7 +169,7 @@ export async function sendMessageZulip(
 
   const kind = opts.kind || (target.kind === "user" ? "dm" : "channel");
   const stream = target.kind === "stream" ? target.stream : undefined;
-  const topic = target.kind === "stream" ? target.topic || opts.topic : undefined;
+  const topic = target.kind === "stream" ? opts.topic || target.topic : undefined;
 
   const zulipLogger = core.logging?.getChildLogger?.({ module: "zulip" });
 
@@ -361,8 +303,12 @@ export async function sendMessageZulip(
   // agent was asked to paste them — an upload path allowlist cannot cover
   // read-and-type exfiltration. Every send path calls the same enforcement
   // (#334); this one is the reply dispatcher.
+  // Guard the target too, not just the body: `to` carries the stream and topic,
+  // and the upload-file action / outbound adapter reach this function with a
+  // caller-supplied target. A credential in the topic was otherwise transmitted
+  // even though the same value in the body was refused (#373).
   enforceNoSecretLeak({
-    text: message,
+    text: [message, to, opts.topic ?? ""].join("\n"),
     cfg,
     accountId: account.accountId,
     apiKey: account.apiKey,
@@ -398,7 +344,11 @@ export async function sendMessageZulip(
       throw err;
     }
   } else {
-    const resolvedTopic = target.topic || opts.topic || DEFAULT_TOPIC;
+    // An explicit `opts.topic` is authoritative. Internal callers (the reply
+    // dispatcher, the monitor, the trace) pass `to = stream:<name>:<topic>`
+    // *and* the topic separately; preferring the parsed value truncated any
+    // topic containing ':', '#' or '/' (#375).
+    const resolvedTopic = opts.topic || target.topic || DEFAULT_TOPIC;
     zulipLogger?.info?.("zulip api send stream", {
       accountId: account.accountId,
       stream: maskPII(target.stream),
@@ -431,7 +381,7 @@ export async function sendMessageZulip(
     target: maskPII(to),
     kind,
     stream: stream ? maskPII(stream) : undefined,
-    topic: target.kind === "stream" ? target.topic || opts.topic || DEFAULT_TOPIC : undefined,
+    topic: target.kind === "stream" ? opts.topic || target.topic || DEFAULT_TOPIC : undefined,
     sessionKey: opts.sessionKey,
   });
 
