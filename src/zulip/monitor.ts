@@ -220,13 +220,45 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
     const reactionSuccess = normalizeZulipEmojiName(reactionConfig.onSuccess ?? "check_mark");
     const reactionError = normalizeZulipEmojiName(reactionConfig.onError ?? "warning");
 
-    const dedupeStore = new ZulipDedupeStore({
-      accountId: account.accountId,
-      runtime: core,
-      ttlMs: RECENT_MESSAGE_TTL_MS,
-      maxSize: RECENT_MESSAGE_MAX,
-    });
-    await dedupeStore.load();
+    // Startup deferral (#287): the dedupe store reads a JSON file and is only
+    // needed once the first message arrives. Constructing it lazily keeps that
+    // read off the gateway's startup path; a failed load logs and lets the
+    // in-memory store continue rather than failing the whole monitor.
+    let dedupeStore: ZulipDedupeStore | undefined;
+    let dedupeLoad: Promise<void> | undefined;
+    const getDedupeStore = async (): Promise<ZulipDedupeStore> => {
+      if (!dedupeStore) {
+        dedupeStore = new ZulipDedupeStore({
+          accountId: account.accountId,
+          runtime: core,
+          ttlMs: RECENT_MESSAGE_TTL_MS,
+          maxSize: RECENT_MESSAGE_MAX,
+        });
+        dedupeLoad = dedupeStore.load();
+      }
+      try {
+        await dedupeLoad;
+      } catch (err) {
+        // Clear the rejected promise so later messages do not re-await (and
+        // re-log) the same failure on every inbound turn.
+        dedupeLoad = undefined;
+        logger?.warn?.("zulip dedupe store load failed; continuing in-memory", {
+          accountId: account.accountId,
+          error: String(err),
+        });
+      }
+      return dedupeStore;
+    };
+    try {
+      const memory = process.memoryUsage();
+      logger?.info?.("zulip monitor footprint", {
+        accountId: account.accountId,
+        rssMb: Math.round(memory.rss / 1_048_576),
+        heapUsedMb: Math.round(memory.heapUsed / 1_048_576),
+      });
+    } catch {
+      // process.memoryUsage is not available in every embedded runtime.
+    }
 
     const messageCounts = new Map<string, number>();
     const lastMessageTimes = new Map<string, number>();
@@ -250,12 +282,27 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
     // On hosts where hard links are unavailable (Android/Termux) the host cannot
     // publish deleted-session transcript archives, which then wedges every
     // session operation. Dormant unless the probe shows links are broken.
-    stopSessionArchiveRepair = startSessionArchiveRepair({
-      dataDir,
-      mode: accountSection.sessionArchiveRepair ?? account.config.sessionArchiveRepair,
-      signal: opts.abortSignal,
-      logger: logger ?? undefined,
-    });
+    // Startup deferral (#287): the archive repair probes/walks the host's
+    // session store. Start it when the first message is actually handled, not
+    // on the gateway's startup path.
+    let archiveRepairStarted = false;
+    const ensureSessionArchiveRepair = () => {
+      if (archiveRepairStarted) return;
+      archiveRepairStarted = true;
+      try {
+        stopSessionArchiveRepair = startSessionArchiveRepair({
+          dataDir,
+          mode: accountSection.sessionArchiveRepair ?? account.config.sessionArchiveRepair,
+          signal: opts.abortSignal,
+          logger: logger ?? undefined,
+        });
+      } catch (err) {
+        logger?.warn?.("zulip session archive repair failed to start", {
+          accountId: account.accountId,
+          error: String(err),
+        });
+      }
+    };
 
     // Activity trace (#301): one live, in-place-edited status message per work
     // item. The manager is per account because it needs this account's Zulip
@@ -454,6 +501,9 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
       : /@\b/gi; // Fallback regex that won't match anything
 
     const handleMessage = async (message: ZulipMessage) => {
+      // Deferred startup work (#287): only touch the host session store once a
+      // message is actually being handled.
+      ensureSessionArchiveRepair();
       /**
        * Record an inbound message that was deliberately not dispatched (#326 follow-up).
        *
@@ -536,7 +586,7 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
       // but proceeds even when it was already recorded before the crash —
       // otherwise every recovered turn would be dropped as a duplicate (#347).
       const isRecovery = (message as any)._recoveryBypassDedupe === true;
-      if ((await dedupeStore.check(dedupeKey)) && !isRecovery) {
+      if ((await (await getDedupeStore()).check(dedupeKey)) && !isRecovery) {
         logger?.info?.("zulip inbound dedupe hit", {
           accountId: account.accountId,
           messageId,
@@ -1756,7 +1806,7 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
     // server expires idle queues by itself; keeping the id lets a fast restart
     // resume where it left off.
     // duplicate message processing after restart.
-    await dedupeStore.flush();
+    await dedupeStore?.flush().catch(() => undefined);
     // The queue write is debounced; a graceful stop must not lose the last id.
     await queueManager.flush().catch(() => undefined);
   } catch (err) {

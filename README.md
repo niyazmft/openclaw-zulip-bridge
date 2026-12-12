@@ -500,6 +500,16 @@ So the plugin queues for itself, Zulip-only (`queueMode: "followup"`):
 
 For genuinely parallel work use separate topics; for private work use DMs (per-user sessions).
 
+## Memory footprint
+
+The monitor adds roughly **2.3 MiB** live heap at idle, with flat RSS and no per-message leak (measured on the constrained device in #287). Startup work that is not needed until the first message is deferred:
+
+- the **dedupe store** is constructed and loaded on the first inbound message, not at gateway startup;
+- the **session-archive repair** probe starts on the first inbound message;
+- the **typing indicator** is created per reply, and the activity trace, history context and session queue allocate only when enabled.
+
+The monitor logs `zulip monitor footprint` at startup with `process.memoryUsage()` (RSS and `heapUsed`), because the host SDK exposes no memory API. On a low-RAM host, keep `activityTrace`, `historyContext`, `queueMode: "followup"` and `enableSessionRecovery` off unless needed, and restrict `streams` to the set you actually use.
+
 ## Troubleshooting
 
 ### "plugin not found: zulip"
