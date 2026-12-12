@@ -85,8 +85,31 @@ describe("setup adapter: httpUrl validation names the opt-in", () => {
     assert.match(String(message), /allowInsecureHttp/);
   });
 
-  test("accepts a public https host", () => {
-    const result = adapterValidate()({ input: { httpUrl: "https://chat.example.com" } });
+  test("accepts a public https host with credentials", () => {
+    const result = adapterValidate()({
+      input: {
+        httpUrl: "https://chat.example.com",
+        email: "bot@example.com",
+        apiKey: "api-key",
+      },
+    });
+    assert.ok(!result || result === true, `expected success, got ${String(result)}`);
+  });
+
+  test("rejects an account with no email or key (#389)", () => {
+    const message = adapterValidate()({ input: { httpUrl: "https://chat.example.com" } });
+    assert.ok(message);
+    assert.match(String(message), /bot email/);
+  });
+
+  test("accepts the host's --url alias (#389)", () => {
+    const result = adapterValidate()({
+      input: {
+        url: "https://chat.example.com",
+        email: "bot@example.com",
+        apiKey: "api-key",
+      },
+    });
     assert.ok(!result || result === true, `expected success, got ${String(result)}`);
   });
 

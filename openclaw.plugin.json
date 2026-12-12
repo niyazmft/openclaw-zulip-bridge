@@ -289,7 +289,138 @@
           },
           "accounts": {
             "type": "object",
-            "additionalProperties": true
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "dmPolicy": {
+                  "type": "string",
+                  "enum": [
+                    "open",
+                    "pairing",
+                    "allowlist",
+                    "disabled"
+                  ]
+                },
+                "groupPolicy": {
+                  "type": "string",
+                  "enum": [
+                    "open",
+                    "allowlist",
+                    "disabled"
+                  ]
+                },
+                "allowFrom": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  }
+                },
+                "groupAllowFrom": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  }
+                },
+                "streams": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "requireMention": {
+                  "type": "boolean"
+                },
+                "softGate": {
+                  "type": "boolean"
+                },
+                "blockSecretLeaks": {
+                  "type": "boolean"
+                },
+                "allowInsecureHttp": {
+                  "type": "boolean"
+                },
+                "maxMessagesPerMinute": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "maxMessageLength": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "mediaMaxMb": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "traceToolMatcher": {
+                  "type": "string",
+                  "maxLength": 500
+                },
+                "traceMaxContent": {
+                  "type": "integer",
+                  "minimum": 500,
+                  "maximum": 20000
+                },
+                "queueMaxActiveSeconds": {
+                  "type": "integer",
+                  "minimum": 30,
+                  "maximum": 86400
+                },
+                "engagementTtlMinutes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1440
+                }
+              },
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "dmPolicy": {
+                        "enum": [
+                          "open"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "dmPolicy"
+                    ]
+                  },
+                  "then": {
+                    "required": [
+                      "allowFrom"
+                    ],
+                    "properties": {
+                      "allowFrom": {
+                        "type": "array",
+                        "contains": {
+                          "enum": [
+                            "*"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              ],
+              "additionalProperties": true
+            }
           },
           "engagementMode": {
             "type": "string",
@@ -350,8 +481,42 @@
           "topicLockDir": {
             "type": "string",
             "maxLength": 1000
+          },
+          "defaultAccount": {
+            "type": "string"
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "dmPolicy": {
+                  "enum": [
+                    "open"
+                  ]
+                }
+              },
+              "required": [
+                "dmPolicy"
+              ]
+            },
+            "then": {
+              "required": [
+                "allowFrom"
+              ],
+              "properties": {
+                "allowFrom": {
+                  "type": "array",
+                  "contains": {
+                    "enum": [
+                      "*"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        ]
       }
     }
   },
@@ -620,7 +785,138 @@
           },
           "accounts": {
             "type": "object",
-            "additionalProperties": true
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "dmPolicy": {
+                  "type": "string",
+                  "enum": [
+                    "open",
+                    "pairing",
+                    "allowlist",
+                    "disabled"
+                  ]
+                },
+                "groupPolicy": {
+                  "type": "string",
+                  "enum": [
+                    "open",
+                    "allowlist",
+                    "disabled"
+                  ]
+                },
+                "allowFrom": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  }
+                },
+                "groupAllowFrom": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  }
+                },
+                "streams": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "requireMention": {
+                  "type": "boolean"
+                },
+                "softGate": {
+                  "type": "boolean"
+                },
+                "blockSecretLeaks": {
+                  "type": "boolean"
+                },
+                "allowInsecureHttp": {
+                  "type": "boolean"
+                },
+                "maxMessagesPerMinute": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "maxMessageLength": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "mediaMaxMb": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "traceToolMatcher": {
+                  "type": "string",
+                  "maxLength": 500
+                },
+                "traceMaxContent": {
+                  "type": "integer",
+                  "minimum": 500,
+                  "maximum": 20000
+                },
+                "queueMaxActiveSeconds": {
+                  "type": "integer",
+                  "minimum": 30,
+                  "maximum": 86400
+                },
+                "engagementTtlMinutes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1440
+                }
+              },
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "dmPolicy": {
+                        "enum": [
+                          "open"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "dmPolicy"
+                    ]
+                  },
+                  "then": {
+                    "required": [
+                      "allowFrom"
+                    ],
+                    "properties": {
+                      "allowFrom": {
+                        "type": "array",
+                        "contains": {
+                          "enum": [
+                            "*"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              ],
+              "additionalProperties": true
+            }
           },
           "engagementMode": {
             "type": "string",
@@ -681,8 +977,42 @@
           "topicLockDir": {
             "type": "string",
             "maxLength": 1000
+          },
+          "defaultAccount": {
+            "type": "string"
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "dmPolicy": {
+                  "enum": [
+                    "open"
+                  ]
+                }
+              },
+              "required": [
+                "dmPolicy"
+              ]
+            },
+            "then": {
+              "required": [
+                "allowFrom"
+              ],
+              "properties": {
+                "allowFrom": {
+                  "type": "array",
+                  "contains": {
+                    "enum": [
+                      "*"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        ]
       },
       "uiHints": {
         "": {
@@ -831,7 +1161,7 @@
         },
         "blockStreaming": {
           "label": "Block Streaming",
-          "description": "When true, replies are delivered as completed blocks. When false, plain text from the model streams through as it arrives \u2014 useful for models that don't reliably tool-call."
+          "description": "When true, replies are delivered as completed blocks. When false, plain text from the model streams through as it arrives — useful for models that don't reliably tool-call."
         },
         "autoSendOnMissingTool": {
           "label": "Auto-send on missing tool call",
@@ -856,6 +1186,10 @@
         "maxMessageLength": {
           "label": "Max message length",
           "description": "Maximum total length of a single outbound message in characters. Messages exceeding this limit are truncated before delivery. Prevents downstream plugins from failing on excessively long content. Default: 20000. Use 0 to disable."
+        },
+        "defaultAccount": {
+          "label": "Default account",
+          "help": "Account id used when no account is selected. Without it, the alphabetically first account is the default."
         }
       }
     }

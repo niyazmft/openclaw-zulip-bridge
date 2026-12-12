@@ -88,7 +88,9 @@ export const zulipSetupWizard: ChannelSetupWizard = {
     {
       inputKey: "apiKey",
       message: "Enter Zulip API key",
-      confirmCurrentValue: false,
+      // Keep an existing/env value unless the operator explicitly replaces it,
+      // so accepting the env shortcut does not write the env secret to disk.
+      confirmCurrentValue: true,
       currentValue: ({ cfg, accountId }) =>
         resolveZulipAccount({ cfg, accountId: resolveSetupAccountId(cfg, accountId) }).apiKey ??
         (resolveSetupAccountId(cfg, accountId) === DEFAULT_ACCOUNT_ID
@@ -105,7 +107,9 @@ export const zulipSetupWizard: ChannelSetupWizard = {
     {
       inputKey: "email",
       message: "Enter Zulip bot email",
-      confirmCurrentValue: false,
+      // Keep an existing/env value unless the operator explicitly replaces it,
+      // so accepting the env shortcut does not write the env secret to disk.
+      confirmCurrentValue: true,
       currentValue: ({ cfg, accountId }) =>
         resolveZulipAccount({ cfg, accountId: resolveSetupAccountId(cfg, accountId) }).email ??
         (resolveSetupAccountId(cfg, accountId) === DEFAULT_ACCOUNT_ID
@@ -122,7 +126,9 @@ export const zulipSetupWizard: ChannelSetupWizard = {
     {
       inputKey: "httpUrl",
       message: "Enter Zulip site URL",
-      confirmCurrentValue: false,
+      // Keep an existing/env value unless the operator explicitly replaces it,
+      // so accepting the env shortcut does not write the env secret to disk.
+      confirmCurrentValue: true,
       currentValue: ({ cfg, accountId }) =>
         resolveZulipAccount({ cfg, accountId: resolveSetupAccountId(cfg, accountId) }).baseUrl ??
         (resolveSetupAccountId(cfg, accountId) === DEFAULT_ACCOUNT_ID
@@ -155,44 +161,71 @@ export const zulipSetupWizard: ChannelSetupWizard = {
         }
         return zulipBaseUrlError(trimmed, { allowInsecureHttp });
       },
-      normalizeValue: ({ value }) => normalizeZulipBaseUrl(value) ?? value.trim(),
+      normalizeValue: (ctx) => {
+        // An opted-in http/private URL must survive normalisation, or the
+        // prompt accepts it and the patch drops it (#389).
+        const value = ((ctx as { value?: string }).value ?? "").trim();
+        let allowInsecureHttp = false;
+        try {
+          const cfg = (ctx as { cfg?: any }).cfg;
+          const accountId = (ctx as { accountId?: string }).accountId;
+          if (cfg) {
+            allowInsecureHttp = Boolean(
+              resolveZulipAccount({ cfg, accountId: resolveSetupAccountId(cfg, accountId) })
+                .allowInsecureHttp,
+            );
+          }
+        } catch {
+          allowInsecureHttp = false;
+        }
+        return normalizeZulipBaseUrl(value, { allowInsecureHttp }) ?? value;
+      },
     },
-  ],
-  selects: [
     {
+      // The host's wizard contract has no `selects` field, so the old
+      // dmPolicy/streaming selects were never shown — and the patch then wrote
+      // hardcoded defaults over the operator's config. Text inputs use a field
+      // the host actually drives (#389).
       inputKey: "dmPolicy",
-      message: "Who can DM the bot?",
-      options: [
-        { value: "pairing", label: "Pairing (users must be approved via command)" },
-        { value: "open", label: "Open (anyone can DM)" },
-        { value: "allowlist", label: "Allowlist (only specific users)" },
-        { value: "disabled", label: "Disabled (no DMs)" },
-      ],
-      initialValue: ({ cfg, accountId }) => {
-        const resolved = resolveZulipAccount({ cfg, accountId: resolveSetupAccountId(cfg, accountId) });
-        return resolved.config.dmPolicy ?? "pairing";
+      message: "DM policy (open, pairing, allowlist, disabled) [pairing]",
+      confirmCurrentValue: true,
+      currentValue: ({ cfg, accountId }) =>
+        resolveZulipAccount({ cfg, accountId: resolveSetupAccountId(cfg, accountId) }).config
+          .dmPolicy ?? "pairing",
+      initialValue: ({ cfg, accountId }) =>
+        resolveZulipAccount({ cfg, accountId: resolveSetupAccountId(cfg, accountId) }).config
+          .dmPolicy ?? "pairing",
+      validate: ({ value }) => {
+        const normalized = (value ?? "").trim();
+        if (!normalized) return undefined;
+        return ["open", "pairing", "allowlist", "disabled"].includes(normalized)
+          ? undefined
+          : "DM policy must be one of: open, pairing, allowlist, disabled.";
       },
-      currentValue: ({ cfg, accountId }) => {
-        const resolved = resolveZulipAccount({ cfg, accountId: resolveSetupAccountId(cfg, accountId) });
-        return resolved.config.dmPolicy ?? "pairing";
-      },
+      normalizeValue: ({ value }) => value.trim() || "pairing",
     },
     {
       inputKey: "streaming",
-      message: "Enable message receiving?",
-      options: [
-        { value: "true", label: "Yes (recommended - bot receives DMs and stream mentions)" },
-        { value: "false", label: "No (bot can only send, not receive)" },
-      ],
-      initialValue: ({ cfg, accountId }) => {
-        const resolved = resolveZulipAccount({ cfg, accountId: resolveSetupAccountId(cfg, accountId) });
-        return String(resolved.config.streaming ?? true);
+      message: "Enable message receiving? (true/false) [true]",
+      confirmCurrentValue: true,
+      currentValue: ({ cfg, accountId }) =>
+        String(
+          resolveZulipAccount({ cfg, accountId: resolveSetupAccountId(cfg, accountId) }).config
+            .streaming ?? true,
+        ),
+      initialValue: ({ cfg, accountId }) =>
+        String(
+          resolveZulipAccount({ cfg, accountId: resolveSetupAccountId(cfg, accountId) }).config
+            .streaming ?? true,
+        ),
+      validate: ({ value }) => {
+        const normalized = (value ?? "").trim().toLowerCase();
+        if (!normalized) return undefined;
+        return normalized === "true" || normalized === "false"
+          ? undefined
+          : "Enter true or false.";
       },
-      currentValue: ({ cfg, accountId }) => {
-        const resolved = resolveZulipAccount({ cfg, accountId: resolveSetupAccountId(cfg, accountId) });
-        return String(resolved.config.streaming ?? true);
-      },
-      hint: "Requires streaming mode for the bot to receive messages. Disable only to troubleshoot issues.",
+      normalizeValue: ({ value }) => value.trim().toLowerCase() || "true",
     },
   ],
   disable: (cfg: OpenClawConfig) => ({

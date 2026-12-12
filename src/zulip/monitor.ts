@@ -265,6 +265,10 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
       activityTrace: accountSection.activityTrace ?? account.config.activityTrace,
       traceCoalesceMs: accountSection.traceCoalesceMs ?? account.config.traceCoalesceMs,
       traceMaxRate: accountSection.traceMaxRate ?? account.config.traceMaxRate,
+      // The #352 knob was declared in the schema, both manifests and the UI
+      // hints but never passed through, so boards always used the 3500 default
+      // (#382).
+      traceMaxContent: accountSection.traceMaxContent ?? account.config.traceMaxContent,
     };
     const activityTraceConfig = resolveActivityTraceConfig(activityTraceInput);
     if (activityTraceConfig.enabled) {

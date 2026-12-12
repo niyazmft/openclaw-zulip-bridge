@@ -303,4 +303,6 @@ export type ZulipAccountConfig = {
 export type ZulipConfig = {
   /** Optional per-account Zulip configuration (multi-account). */
   accounts?: Record<string, ZulipAccountConfig>;
+  /** Account id the host should treat as the default when one is not selected. */
+  defaultAccount?: string;
 } & ZulipAccountConfig;
