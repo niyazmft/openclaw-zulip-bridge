@@ -100,9 +100,9 @@
     "check:compat": "node scripts/check-compat.js",
     "check:inspector": "node scripts/check-inspector.js",
     "check:bootstrap": "node scripts/check-bootstrap.js",
-    "check:clawscan": "node --experimental-strip-types --loader ./scripts/clawscan/loader.js scripts/clawscan/run.mjs",
-    "check:gitleaks": "gitleaks git --pre-commit --redact 2>/dev/null || gitleaks detect --source . --redact 2>/dev/null || echo 'gitleaks not installed; skipping (CI runs it)'",
-    "check:audit": "npm audit --omit=dev --include=prod",
+    "check:clawscan": "node scripts/check-clawscan-integrity.mjs && node --experimental-strip-types --loader ./scripts/clawscan/loader.js scripts/clawscan/run.mjs",
+    "check:gitleaks": "node scripts/check-gitleaks.mjs",
+    "check:audit": "node scripts/check-audit.mjs",
     "check": "pnpm run check:bootstrap && pnpm run typecheck && pnpm run build && pnpm run check:smoke && pnpm run test && pnpm run check:package && pnpm run check:clawscan && pnpm run check:audit",
     "check:tier2": "node scripts/run-tier2-tests.js"
   },

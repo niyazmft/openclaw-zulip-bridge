@@ -1,0 +1,7 @@
+{
+  "engine": "clawhub moderationEngine v2.4.26 (commit 60b02c09)",
+  "files": {
+    "moderationEngine.ts": "77b4d5fe07950322d0fef364313198d9d0f9153465430bb948c26f94ac946d3b",
+    "moderationReasonCodes.ts": "795cd8b005a2a6de95b98f56895e3e6d01e08661b5424db5e1f4d7c276fa4894"
+  }
+}

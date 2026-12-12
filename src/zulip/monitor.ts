@@ -1055,7 +1055,11 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
         Surface: "zulip" as const,
         MessageSid: messageId,
         ReplyToId: topic !== DEFAULT_TOPIC ? topic : undefined,
-        MessageThreadId: topic !== DEFAULT_TOPIC ? topic : isDM ? senderId : undefined,
+        // For a DM, `topic` is undefined, so the old expression
+        // (`topic !== DEFAULT_TOPIC ? topic : isDM ? senderId : undefined`)
+        // always produced `undefined`; the documented per-sender thread id
+        // never existed (#392).
+        MessageThreadId: isDM ? senderId : topic !== DEFAULT_TOPIC ? topic : undefined,
         Timestamp: timestamp,
         WasMentioned: kind !== "dm" ? effectiveWasMentioned : undefined,
         CommandAuthorized: commandAuthorized,

@@ -35,11 +35,7 @@ test("formatPairingApproveHint is imported from openclaw/plugin-sdk/core, not ch
 
 test("channel-core import block contains only host-exported symbols", () => {
   // Symbols the host's channel-core actually exports (verified on 2026.7.1 / 2026.7.1-2).
-  const hostExports = [
-    "createChatChannelPlugin",
-    "deleteAccountFromConfigSection",
-    "setAccountEnabledInConfigSection",
-  ];
+  const hostExports = ["createChatChannelPlugin"];
   // formatPairingApproveHint must not appear inside the channel-core import block.
   const channelCoreBlock = channelSource.match(
     /import \{([\s\S]*?)\} from "openclaw\/plugin-sdk\/channel-core"/,

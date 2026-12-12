@@ -36,6 +36,28 @@ if (existsSync('package-lock.json')) {
   if (lockRoot && lockRoot.version !== pkg.version) {
     errors.push(`Version mismatch: package-lock.json packages[""].version has ${lockRoot.version}, package.json has ${pkg.version}`);
   }
+  // `check:audit` reads package-lock.json while CI installs from pnpm-lock.yaml.
+  // Nothing regenerated the npm lock on a dependency change, so the audit could
+  // evaluate an older tree than the one shipped (#391). Fail when the declared
+  // specifiers and the lock disagree.
+  const declared = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+  const locked = {
+    ...((lockRoot && lockRoot.dependencies) || {}),
+    ...((lockRoot && lockRoot.devDependencies) || {}),
+  };
+  for (const [name, spec] of Object.entries(declared)) {
+    if (locked[name] !== spec) {
+      errors.push(
+        `package-lock.json is stale for ${name}: ${locked[name] ?? 'missing'} != ${spec} ` +
+        '(run npm install --package-lock-only)',
+      );
+    }
+  }
+  for (const name of Object.keys(locked)) {
+    if (!(name in declared)) {
+      errors.push(`package-lock.json contains ${name}, which package.json no longer declares`);
+    }
+  }
 }
 
 // 1c. Published provenance. ClawHub source-links every published version to a
