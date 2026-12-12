@@ -103,6 +103,15 @@ export function splitStreamTarget(raw: string): StreamTarget {
   if (topicMatch) {
     stream = trimmed.slice(0, topicMatch.index).trim();
     topic = topicMatch[1].trim();
+  } else {
+    // Legacy bare `stream/topic` shorthand. A bare stream *name* containing
+    // '/' is ambiguous; the prefixed `stream:NAME` form is the unambiguous way
+    // to address it.
+    const sep = trimmed.indexOf("/");
+    if (sep > -1) {
+      stream = trimmed.slice(0, sep).trim();
+      topic = trimmed.slice(sep + 1).trim();
+    }
   }
 
   if (!stream) {

@@ -13,6 +13,7 @@ import { resolveZulipAccount } from "./zulip/accounts.js";
 import { getZulipRuntime } from "./runtime.js";
 import {
   fetchZulipMessages,
+  fetchZulipSubscriptions,
   editZulipMessage,
   deleteZulipMessage,
   addZulipReaction,
@@ -53,13 +54,23 @@ function resolveActionAccount(cfg: unknown, accountId?: string) {
  * (#381). The host's own conversation-read gate does not exist on the declared
  * floor host, so the plugin enforces its own scope.
  */
-function assertStreamInScope(
+async function assertStreamInScope(
+  client: ZulipClient,
   cfg: unknown,
   accountId: string | undefined,
   stream: string | undefined,
-): void {
-  const { account } = resolveActionAccount(cfg, accountId);
-  const configured = account?.config?.streams;
+): Promise<void> {
+  const { account, cfg: resolvedCfg } = resolveActionAccount(cfg, accountId);
+  if (!account) {
+    if (resolvedCfg === undefined) {
+      // No config at all (a bare CLI fallback): nothing to scope against.
+      return;
+    }
+    // A config was supplied but the account could not be resolved. Fail closed
+    // rather than silently disabling the scope check (#381).
+    throw new Error("Cannot verify Zulip stream scope: the account configuration is invalid.");
+  }
+  const configured = (account as { config?: { streams?: string[] } }).config?.streams;
   if (configured === undefined) return;
   if (configured.length === 0) {
     throw new Error("Zulip stream access is disabled by channels.zulip.streams = []");
@@ -70,9 +81,27 @@ function assertStreamInScope(
       "Zulip read/search requires a stream when channels.zulip.streams is restricted.",
     );
   }
-  if (!configured.includes(stream)) {
+
+  // The host publishes the numeric stream id as the conversation/channel id, so
+  // `stream:42` / `channelId: "42"` is a legitimate target. Resolve it to a name
+  // before comparing against the name allowlist (#381).
+  let streamName = stream;
+  if (/^\d+$/.test(stream)) {
+    const subscriptions = await fetchZulipSubscriptions(client);
+    const match = subscriptions.find(
+      (subscription) => String(subscription.stream_id) === stream,
+    );
+    if (!match) {
+      throw new Error(
+        `Stream id ${stream} is not visible to the bot; refusing to read outside the allowlist.`,
+      );
+    }
+    streamName = match.name;
+  }
+
+  if (!configured.includes(streamName)) {
     throw new Error(
-      `Stream "${stream}" is outside the configured channels.zulip.streams allowlist.`,
+      `Stream "${streamName}" is outside the configured channels.zulip.streams allowlist.`,
     );
   }
 }
@@ -88,7 +117,7 @@ export async function handleReadAction(
     readStringParam(params, "channelId") ??
     readStringParam(params, "to", { required: true });
   const target = splitStreamTarget(raw);
-  assertStreamInScope(cfg, accountId, target.stream);
+  await assertStreamInScope(client, cfg, accountId, target.stream);
   const limit = readNumberParam(params, "limit", { integer: true });
   const explicitTopic = readStringParam(params, "topic");
   const messages = await fetchZulipMessages(client, {
@@ -248,7 +277,7 @@ export async function handleSearchAction(
   const target = rawStream ? splitStreamTarget(rawStream) : undefined;
   // A targetless search would search every stream the bot can see; reject it
   // when the configured allowlist is restrictive (#381).
-  assertStreamInScope(cfg, accountId, target?.stream);
+  await assertStreamInScope(client, cfg, accountId, target?.stream);
   const messages = await searchZulipMessages(client, {
     query,
     stream: target?.stream,

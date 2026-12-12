@@ -43,6 +43,24 @@ test("splitStreamTarget: parses the canonical stream:NAME:TOPIC form (#375)", ()
   assert.equal(result.topic, "PR #371 review");
 });
 
+test("splitStreamTarget: earliest separator wins for the # form (#375 review)", () => {
+  const result = splitStreamTarget("#general/PR #1: draft");
+  assert.equal(result.stream, "general");
+  assert.equal(result.topic, "PR #1: draft");
+});
+
+test("splitStreamTarget: a canonical topic containing ' topic: ' keeps the stream (#375 review)", () => {
+  const result = splitStreamTarget("stream:general:my topic: draft");
+  assert.equal(result.stream, "general");
+  assert.equal(result.topic, "my topic: draft");
+});
+
+test("splitStreamTarget: bare stream/topic keeps the legacy slash shorthand", () => {
+  const result = splitStreamTarget("support/payroll");
+  assert.equal(result.stream, "support");
+  assert.equal(result.topic, "payroll");
+});
+
 test("splitStreamTarget: keeps ':' and '/' inside the topic (#375)", () => {
   const colon = splitStreamTarget("stream:general:CI: nightly");
   assert.equal(colon.stream, "general");
@@ -53,8 +71,10 @@ test("splitStreamTarget: keeps ':' and '/' inside the topic (#375)", () => {
   assert.equal(slash.topic, "deploy/docs");
 });
 
-test("splitStreamTarget: parses stream:name topic:topic format", () => {
-  const result = splitStreamTarget("stream:general topic: updates");
+test("splitStreamTarget: parses the bare legacy topic: form", () => {
+  // The legacy suffix is only applied to bare input; on a prefixed target it
+  // would corrupt a topic that literally contains " topic: " (#375 review).
+  const result = splitStreamTarget("general topic: updates");
   assert.equal(result.stream, "general");
   assert.equal(result.topic, "updates");
 });

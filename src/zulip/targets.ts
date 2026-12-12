@@ -19,8 +19,9 @@
  * - Anything else is a bare stream name (no topic).
  *
  * A stream name containing `:` cannot be represented in the flat `stream:`
- * form; internal callers pass the topic separately (`opts.topic`), and that
- * always wins. This is documented in the send path's comment.
+ * form — the first separator is taken as the boundary. `opts.topic` protects a
+ * topic, but not a stream name; such a stream must be addressed by a target
+ * whose stream portion contains no ':' (or by a future structured target).
  */
 
 export type ZulipTarget =
@@ -38,28 +39,28 @@ function parseEmailList(raw: string): string[] {
 }
 
 /**
- * Splits a stream target remainder. Order matters:
- * 1. the legacy ` topic: …` suffix (it may itself contain ':');
- * 2. the first ':' — the canonical `stream:NAME:TOPIC` separator;
- * 3. the first '/' — a legacy shorthand.
+ * Splits a prefixed stream target remainder at the **earliest** ':' or '/'.
  *
- * Splitting on ':' before '/' is what lets a topic such as `deploy/docs` or
- * `PR #371 review` survive intact.
+ * The earliest separator matters for the `#name/topic` form: a topic such as
+ * `PR #1: draft` contains ':', but the '/' before it is the real boundary. The
+ * canonical `stream:NAME:TOPIC` form has no earlier '/', so its first ':' wins
+ * and every later ':', '#' or '/' stays in the topic.
+ *
+ * The legacy ` topic: …` suffix is deliberately **not** applied here: it is
+ * ambiguous with a topic that literally contains " topic: " and would corrupt
+ * the stream. `parseZulipTarget` applies it only to bare input.
  */
 function splitStreamRemainder(
   rest: string,
   allowSlash: boolean,
 ): { stream: string; topic?: string } {
-  const topicMatch = /(?:^|\s)topic:\s*(.+)$/i.exec(rest);
-  if (topicMatch) {
-    const stream = rest.slice(0, topicMatch.index).trim();
-    const topic = topicMatch[1].trim();
-    if (!stream) throw new Error("Stream name is required for Zulip sends");
-    return { stream, topic: topic || undefined };
-  }
+  const colon = rest.indexOf(":");
+  const slash = allowSlash ? rest.indexOf("/") : -1;
+  let sep: number;
+  if (colon === -1) sep = slash;
+  else if (slash === -1) sep = colon;
+  else sep = Math.min(colon, slash);
 
-  let sep = rest.indexOf(":");
-  if (sep === -1 && allowSlash) sep = rest.indexOf("/");
   const stream = (sep === -1 ? rest : rest.slice(0, sep)).trim();
   const topic = sep === -1 ? undefined : rest.slice(sep + 1).trim();
   if (!stream) throw new Error("Stream name is required for Zulip sends");
@@ -109,6 +110,18 @@ export function parseZulipTarget(raw: string): ZulipTarget {
 
   if (trimmed.includes("@")) {
     return { kind: "user", emails: [trimmed] };
+  }
+
+  // Bare input keeps the legacy ` topic: …` form so the send and read paths
+  // agree on what a bare target means. Prefixed input deliberately does not
+  // (see `splitStreamRemainder`).
+  const topicMatch = /(?:^|\s)topic:\s*(.+)$/i.exec(trimmed);
+  if (topicMatch) {
+    const stream = trimmed.slice(0, topicMatch.index).trim();
+    const topic = topicMatch[1].trim();
+    if (stream) {
+      return { kind: "stream", stream, topic: topic || undefined };
+    }
   }
 
   return { kind: "stream", stream: trimmed };

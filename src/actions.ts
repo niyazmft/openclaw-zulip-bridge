@@ -2,7 +2,7 @@ import type { ChannelMessageActionAdapter } from "openclaw/plugin-sdk/channel-co
 import {
   type ChannelMessageActionName,
 } from "openclaw/plugin-sdk/channel-core";
-import { resolveZulipAccount } from "./zulip/accounts.js";
+import { listZulipAccountIds, resolveZulipAccount } from "./zulip/accounts.js";
 import { resolveZulipClient, providerId } from "./actions-utils.js";
 import { handleSendAction } from "./actions-send.js";
 import {
@@ -30,10 +30,28 @@ import { handleUploadFileAction } from "./actions-upload.js";
  * multi-channel host.
  */
 function listZulipActions(cfg: unknown): ChannelMessageActionName[] {
-  const accounts = [
-    resolveZulipAccount({ cfg: (cfg ?? {}) as never }),
-  ].filter((account) => Boolean(account.apiKey && account.email && account.baseUrl));
-  if (accounts.length === 0) {
+  // A config that defines only `channels.zulip.accounts.<id>` has no
+  // default-account credentials. Resolve every account id, or those installs
+  // would advertise no actions while `handleAction` still dispatches them
+  // (#376).
+  let configured = false;
+  try {
+    const ids = listZulipAccountIds((cfg ?? {}) as never);
+    configured = ids.some((accountId) => {
+      try {
+        const account = resolveZulipAccount({
+          cfg: (cfg ?? {}) as never,
+          accountId,
+        });
+        return Boolean(account.apiKey && account.email && account.baseUrl);
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    configured = false;
+  }
+  if (!configured) {
     return [];
   }
   const actions = new Set<ChannelMessageActionName>([
