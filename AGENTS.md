@@ -263,17 +263,29 @@ The host provides the `openclaw/plugin-sdk/*` modules at runtime (they are **not
 Derive the source triple from git — every part of it is verified by the host at install time:
 
 ```bash
+set -euo pipefail
+
 REPO=niyazmft/openclaw-zulip-bridge
 VERSION=$(node -p "require('./package.json').version")
 SOURCE_COMMIT=$(git rev-parse HEAD)
 SOURCE_REF="v$VERSION"
+
+# 0. Refuse a dirty tree, an unreachable repo, or a stale artifact. `dist/` and
+#    `dist-cjs/` are gitignored, so no CI diff can prove they match this commit;
+#    build immediately before publishing.
+[ -z "$(git status --porcelain)" ] || { echo "REFUSING: working tree is dirty"; exit 1; }
+git ls-remote --exit-code "https://github.com/$REPO.git" >/dev/null \
+  || { echo "REFUSING: $REPO is not reachable"; exit 1; }
+pnpm run build
 
 # 1. Tag the commit you are about to record AND push the tag. The host resolves
 #    the ref against GitHub, so a local-only tag is useless.
 git tag -a "$SOURCE_REF" -m "$SOURCE_REF — <one-line summary>" "$SOURCE_COMMIT"
 git push origin "$SOURCE_REF"
 
-# 2. The recorded commit must be contained in the recorded ref.
+# 2. The recorded commit must be on main and contained in the recorded ref.
+git merge-base --is-ancestor "$SOURCE_COMMIT" origin/main \
+  || { echo "REFUSING: $SOURCE_COMMIT is not on origin/main"; exit 1; }
 git merge-base --is-ancestor "$SOURCE_COMMIT" "$SOURCE_REF" \
   || { echo "REFUSING: $SOURCE_COMMIT is not contained in $SOURCE_REF"; exit 1; }
 
@@ -379,7 +391,7 @@ Two consequences for this repo:
 
 - **Run**: `npm run check:clawscan` (also part of `npm run check` and CI)
 - **Strict gate**: exits non-zero on any finding — a finding blocks merge/publish
-- **Vendor update**: re-download from the commit header in `scripts/clawscan/vendor/moderationEngine.ts` and re-apply the one-line import patch (`./moderationReasonCodes` → `./moderationReasonCodes.js`)
+- **Vendor update**: re-download from the commit header in `scripts/clawscan/vendor/moderationEngine.ts`, re-apply the one-line import patch (`./moderationReasonCodes` → `./moderationReasonCodes.js`), and update `scripts/clawscan/vendor/integrity.json` — `check:clawscan` verifies the vendored files against those recorded SHA-256 hashes, so a PR cannot edit the scanner silently. That hash check detects local edits, not upstream drift; re-vendor deliberately when ClawHub upgrades the engine.
 - **Env-var exemption**: the scanner suppresses `env_credential_access` only when every referenced env var is declared in manifest metadata (`envVars`/`env`/`primaryEnv`/`requires.env`) AND access is explicit (not `process.env[name]`). The plugin satisfies both: explicit access in `getZulipEnvSecret` (`src/zulip/accounts.ts`) + `openclaw.envVars` in `package.json`.
 - **#268 safety**: the local-file attach fix must keep file reads in `readSafeLocalFile` and network sends in `uploadZulipFile` — a new `readFile`+`fetch` pair in an action handler would trip `potential_exfiltration`.
 

@@ -42,6 +42,9 @@ async function main() {
     const { createRequire } = await import("node:module");
     const req = createRequire(new URL("./anchor.cjs", import.meta.url));
     const mod = req("./dist-cjs/index.cjs");
+    // A CJS bundle that parses but lost its default export is a total failure
+    // on a CJS host; assert it the same way the ESM probe does (#390).
+    if (!mod.default) fail("dist-cjs/index.cjs has no default export");
     out({ ok: true, mode, keys: Object.keys(mod) });
     return;
   }

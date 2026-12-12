@@ -51,7 +51,11 @@ export const logTypingFailure = noOp;
 export const buildPendingHistoryContextFromMap = () => [];
 export const DEFAULT_GROUP_HISTORY_LIMIT = 20;
 export const recordPendingHistoryEntryIfEnabled = noOp;
-export const resolveControlCommandGate = () => ({ allow: true });
+// Mirrors the host's shape: monitor.ts reads `commandAuthorized`, not `allow`.
+export const resolveControlCommandGate = () => ({
+  commandAuthorized: true,
+  shouldBlock: false,
+});
 export const requireOpenAllowFrom = noOp;
 export const buildChannelConfigSchema = () => zodMock;
 export const buildCatchallMultiAccountChannelSchema = () => zodMock;

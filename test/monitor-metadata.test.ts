@@ -284,7 +284,7 @@ test("monitor source: maxMessageLength is passed to dispatchZulipReply", async (
 test("monitor source: MessageThreadId is set for DMs", async () => {
   const source = await fs.readFile(monitorPath, "utf8");
   // Should set MessageThreadId for DMs to senderId
-  assert.equal(source.includes("MessageThreadId: topic !== DEFAULT_TOPIC ? topic : isDM ? senderId : undefined"), true);
+  assert.equal(source.includes("MessageThreadId: isDM ? senderId : topic !== DEFAULT_TOPIC ? topic : undefined"), true);
 });
 
 test("monitor source: conversation label includes Zulip topic (#274)", async () => {

@@ -2,6 +2,7 @@ import { resolve as pathResolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readFileSync, existsSync } from 'node:fs';
 import { execSync } from 'node:child_process';
+import Module, { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 
 const __dirname = pathResolve(fileURLToPath(import.meta.url), '..');
@@ -11,6 +12,27 @@ const pkg = JSON.parse(readFileSync(pathResolve(rootDir, 'package.json'), 'utf8'
 
 function isCjsPath(p) {
   return p.endsWith('.cjs');
+}
+
+/**
+ * `require()` a built CJS entry with every `openclaw/*` request satisfied by the
+ * test shim. `node --check` only parses; it cannot see a top-level throw, a
+ * broken interop, or a missing default export (#390).
+ */
+async function loadCjsEntry(entryPath) {
+  const shim = await import('../test/openclaw-plugin-sdk-shim.js');
+  const originalLoad = Module._load;
+  Module._load = function loadWithSdkShim(request, parent, isMain) {
+    if (typeof request === 'string' && request.startsWith('openclaw/')) {
+      return shim;
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  try {
+    return createRequire(import.meta.url)(entryPath);
+  } finally {
+    Module._load = originalLoad;
+  }
 }
 
 async function runSmokeTest() {
@@ -60,6 +82,12 @@ async function runSmokeTest() {
         `CJS entry ${extension} must wrap openclaw/* requires with retry`
       );
       console.log(`OK: CJS retry wrapper present in: ${extension}`);
+
+      // Actually require it. `node --check` cannot see a top-level throw, a
+      // broken interop, or a lost default export (#390).
+      const cjsMod = await loadCjsEntry(indexPath);
+      assert.ok(cjsMod.default, `CJS entry ${extension} must have a default export`);
+      console.log(`OK: Loaded CJS entry: ${extension}`);
     } else {
       const mod = await import(pathToFileURL(indexPath).href);
       assert.ok(mod.default, `Entry point ${extension} must have a default export`);
@@ -89,6 +117,12 @@ async function runSmokeTest() {
     if (isCjsPath(setupRuntime)) {
       execSync(`node --check ${JSON.stringify(setupPath)}`, { stdio: 'inherit' });
       console.log(`OK: CJS setup runtime entry point parses: ${setupRuntime}`);
+      const setupMod = await loadCjsEntry(setupPath);
+      assert.ok(
+        setupMod.default,
+        `CJS setup runtime entry point ${setupRuntime} must have a default export`,
+      );
+      console.log(`OK: Loaded CJS setup runtime entry point: ${setupRuntime}`);
     } else {
       const mod = await import(pathToFileURL(setupPath).href);
       assert.ok(mod.default, `Setup entry point ${setupRuntime} must have a default export`);

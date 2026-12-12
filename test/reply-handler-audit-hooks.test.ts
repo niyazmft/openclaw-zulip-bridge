@@ -497,6 +497,43 @@ test("a media payload is sent, and the placeholder never carries the caption (#3
   );
 });
 
+// ── Deliver suppression is behavioural, not just a source string (#392) ─────
+
+test("a status notice is dropped on an agent run and delivered on a command turn", async () => {
+  const skipped: any[] = [];
+  const sent: string[] = [];
+  const payload = { text: "New session started.", isStatusNotice: true };
+
+  const agentRun = await dispatchZulipReply(
+    makeParams({
+      core: makeCore({ deliverPayload: payload }),
+      sendText: async (_to: string, text: string) => {
+        sent.push(text);
+        return { messageId: "m-1", channelId: "1" };
+      },
+      onDeliverSkipped: (info: any) => skipped.push(info),
+    }),
+  );
+  assert.equal(agentRun.deliveredAny, false);
+  assert.equal(skipped.length, 1);
+  assert.equal(skipped[0].reason, "status notice");
+  assert.deepEqual(sent, [], "a runtime status notice must not leak into the room");
+
+  const commandRun = await dispatchZulipReply(
+    makeParams({
+      core: makeCore({ deliverPayload: payload }),
+      isCommandTurn: true,
+      sendText: async (_to: string, text: string) => {
+        sent.push(text);
+        return { messageId: "m-2", channelId: "1" };
+      },
+      onDeliverSkipped: (info: any) => skipped.push(info),
+    }),
+  );
+  assert.equal(commandRun.deliveredAny, true);
+  assert.deepEqual(sent, ["New session started."], "a command answer is a real reply");
+});
+
 // ── Failed runs ─────────────────────────────────────────────────────────────
 
 test("dispatch_failed fires when the run errors, so silence is attributable", async () => {

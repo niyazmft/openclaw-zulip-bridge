@@ -15,8 +15,12 @@ import { build } from "esbuild";
 import { mkdir } from "node:fs/promises";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = dirname(dirname(new URL(import.meta.url).pathname));
+// `URL.pathname` is percent-encoded and yields a leading-slash drive path on
+// Windows; a checkout whose path contains a space or '%' failed the CJS build
+// (#390).
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const outdir = join(root, "dist-cjs");
 
 /**
@@ -33,8 +37,9 @@ const outdir = join(root, "dist-cjs");
  *
  * See: https://github.com/niyazmft/openclaw-zulip-bridge/issues/231
  */
-function injectRequireRetryWrapper(cjsSource) {
-  const retryHelper = `function __requireWithRetry(id) {
+// Injected via esbuild's `banner` so the generated source map accounts for it.
+// Prepending it after the build shifted every mapping by 18 lines (#390).
+const RETRY_HELPER = `function __requireWithRetry(id) {
   if (typeof require === "undefined") throw new Error('Dynamic require of "' + id + '" is not supported');
   if (typeof id !== "string" || !id.startsWith("openclaw/")) return require(id);
   const MAX_RETRIES = 5;
@@ -53,13 +58,23 @@ function injectRequireRetryWrapper(cjsSource) {
   }
 }
 `;
-  // Replace all require("openclaw/...") with __requireWithRetry("openclaw/...")
+
+function wrapOpenclawRequires(cjsSource) {
+  // Handle either quote style. A future esbuild could change its output, so
+  // assert that no bare/dynamic openclaw require escaped the wrapper (#390).
   const patched = cjsSource.replace(
-    /require\("openclaw\//g,
-    '__requireWithRetry("openclaw/'
+    /require\((["'])openclaw\//g,
+    "__requireWithRetry($1openclaw/",
   );
-  // Prepend the helper so it is available before any module code runs
-  return retryHelper + patched;
+  const bare = /(?:^|[^_\w])require\((["'])openclaw\//.test(patched);
+  const dynamic = /__require\((["'])openclaw\//.test(patched);
+  if (bare || dynamic) {
+    throw new Error(
+      "not every openclaw/* require was wrapped by __requireWithRetry; " +
+        "update scripts/build-cjs.js for the new emitted form",
+    );
+  }
+  return patched;
 }
 
 async function buildCjs(entry, out) {
@@ -71,12 +86,13 @@ async function buildCjs(entry, out) {
     external: ["openclaw/*"],
     sourcemap: true,
     logLevel: "info",
+    banner: { js: RETRY_HELPER },
     entryPoints: [entry],
     outfile: out,
   });
 
   const raw = readFileSync(out, "utf-8");
-  const wrapped = injectRequireRetryWrapper(raw);
+  const wrapped = wrapOpenclawRequires(raw);
   writeFileSync(out, wrapped, "utf-8");
   console.log(`Injected retry wrapper into: ${out}`);
 }
