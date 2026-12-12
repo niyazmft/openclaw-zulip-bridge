@@ -27,7 +27,7 @@
 import { editZulipMessage, type ZulipClient } from "./client.js";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/core";
 import { getZulipRuntime } from "../runtime.js";
-import { collectKnownSecrets, accountKnownSecrets, redactSecrets } from "./secret-guard.js";
+import { redactOutboundText } from "./outbound-guard.js";
 import { resolveZulipAccount } from "./accounts.js";
 import { sendMessageZulip } from "./send.js";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/channel-core";
@@ -991,13 +991,17 @@ export function createZulipTraceIo(
       } catch {
         // Best effort: config + env values still redact.
       }
-      const secrets = collectKnownSecrets(
+      // `redactOutboundText` covers credentials **and** personal memory
+      // (USER.md/MEMORY.md) so a trace step or tool output cannot rewrite a
+      // board with either (#401).
+      const { text, redacted } = redactOutboundText({
+        text: content,
         cfg,
-        accountKnownSecrets(opts.accountId, apiKey),
-      );
-      const { text, redacted } = redactSecrets(content, secrets);
+        accountId: opts.accountId,
+        apiKey,
+      });
       if (redacted > 0) {
-        opts.log?.warn?.("zulip activity trace redacted credentials", { redacted });
+        opts.log?.warn?.("zulip activity trace redacted sensitive values", { redacted });
       }
       return text;
     } catch {

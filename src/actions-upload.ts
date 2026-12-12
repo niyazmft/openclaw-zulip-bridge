@@ -7,6 +7,9 @@ import { resolveZulipDataDir } from "./zulip/data-dir.js";
 import { sendMessageZulip } from "./zulip/send.js";
 import { auditMediaUploadBlocked, auditOutboundSend } from "./zulip/outbound-audit.js";
 import { guardChannelActionSend } from "./zulip/outbound-guard.js";
+import { enforceNoMemoryLeak } from "./zulip/memory-guard.js";
+import { sendMemoryRefusalNotice } from "./zulip/memory-notice.js";
+import { parseZulipTarget } from "./zulip/targets.js";
 import { getZulipRuntime } from "./runtime.js";
 import { resolveZulipAccount } from "./zulip/accounts.js";
 
@@ -69,6 +72,39 @@ export async function handleUploadFileAction(
   // the reply dispatcher, so it needs the same credential guard (#334). Run it
   // before staging bytes: a refused send must not leave an orphan upload.
   guardChannelActionSend({ text: caption, accountId, cfg, source: "upload-caption" });
+
+  // Stream-only personal-memory guard (#401) before any bytes are staged.
+  let memoryGuardEnabled = true;
+  try {
+    memoryGuardEnabled =
+      resolveZulipAccount({ cfg: (cfg ?? {}) as never, accountId }).config
+        .blockMemoryLeaks !== false;
+  } catch {
+    // Keep the default on.
+  }
+  const parsedTarget = (() => {
+    try {
+      return parseZulipTarget(to);
+    } catch {
+      return undefined;
+    }
+  })();
+  if (parsedTarget?.kind === "stream") {
+    await enforceNoMemoryLeak({
+      text: caption,
+      to,
+      targetKind: "stream",
+      stream: parsedTarget.stream,
+      topic: parsedTarget.topic,
+      notify: (stream, topic) => sendMemoryRefusalNotice(client, stream, topic),
+      cfg,
+      accountId,
+      enabled: memoryGuardEnabled,
+      runtime: getZulipRuntime(),
+      source: "upload-caption",
+      logger: getZulipRuntime().logging?.getChildLogger?.({ module: "zulip" }),
+    });
+  }
 
   const refuse = (source: string, error: unknown, fallbackReason = "refused"): Error => {
     const reason = (error as { reason?: string })?.reason ?? fallbackReason;

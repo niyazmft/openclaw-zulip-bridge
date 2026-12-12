@@ -6,6 +6,8 @@ import { getZulipRuntime } from "../runtime.js";
 import { resolveZulipAccount } from "./accounts.js";
 import { resolveZulipDataDir } from "./data-dir.js";
 import { enforceNoSecretLeak } from "./outbound-guard.js";
+import { enforceNoMemoryLeak } from "./memory-guard.js";
+import { sendMemoryRefusalNotice } from "./memory-notice.js";
 import {
   createZulipClient,
   isInternalHost,
@@ -318,6 +320,28 @@ export async function sendMessageZulip(
     enabled: account.config.blockSecretLeaks !== false,
     source: "reply",
     runtime: core,
+    logger: zulipLogger,
+  });
+
+  // Personal memory (USER.md/MEMORY.md) is stream-only: DMs are per-user, but a
+  // stream reply is visible to every subscriber (#401). The guard sends a
+  // generic notice and refuses; the dispatcher treats that as a delivered turn
+  // so the monitor does not add a second "no reply" notice.
+  await enforceNoMemoryLeak({
+    text: message,
+    to,
+    targetKind: target.kind,
+    stream: target.kind === "stream" ? target.stream : undefined,
+    topic:
+      target.kind === "stream"
+        ? opts.topic || target.topic || DEFAULT_TOPIC
+        : undefined,
+    notify: (stream, topic) => sendMemoryRefusalNotice(client, stream, topic),
+    cfg,
+    accountId: account.accountId,
+    enabled: account.config.blockMemoryLeaks !== false,
+    runtime: core,
+    source: "reply",
     logger: zulipLogger,
   });
 
