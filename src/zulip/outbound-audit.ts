@@ -33,6 +33,59 @@ export type OutboundAuditInput = {
   topic?: string;
 };
 
+/**
+ * Recent successful sends, keyed by account + target.
+ *
+ * The agent's `message` tool (and the CLI) reach Zulip through the channel's
+ * **action** path, not the reply dispatcher, so the dispatcher's `deliveredAny`
+ * never sees them. A run that replied through the action path was therefore
+ * classified as a silent run: the monitor posted "No reply was produced" and
+ * "I encountered an error" *after* a successful reply, and the trace said
+ * "no reply sent" (found live on lab-openclaw).
+ *
+ * Keying by the target (`to`) avoids a concurrent turn in another topic
+ * marking this one delivered. Entries are timestamped so only sends during the
+ * current dispatch count.
+ */
+const recentOutboundSends = new Map<string, number>();
+const MAX_TRACKED_TARGETS = 1000;
+const TRACKED_SEND_TTL_MS = 30 * 60_000;
+
+function outboundKey(accountId: string | undefined, to: string): string {
+  return `${accountId?.trim() || "default"}\n${to.trim()}`;
+}
+
+function pruneOutboundTracker(now: number): void {
+  if (recentOutboundSends.size <= MAX_TRACKED_TARGETS) return;
+  for (const [key, at] of recentOutboundSends) {
+    if (now - at > TRACKED_SEND_TTL_MS) recentOutboundSends.delete(key);
+  }
+  // Still over the cap (a burst of targets): drop the oldest half by insertion.
+  if (recentOutboundSends.size > MAX_TRACKED_TARGETS) {
+    const excess = recentOutboundSends.size - MAX_TRACKED_TARGETS;
+    let dropped = 0;
+    for (const key of recentOutboundSends.keys()) {
+      recentOutboundSends.delete(key);
+      if (++dropped >= excess) break;
+    }
+  }
+}
+
+/** True when a send to `to` succeeded at/after `sinceMs`. */
+export function hasOutboundSendSince(
+  accountId: string | undefined,
+  to: string,
+  sinceMs: number,
+): boolean {
+  const at = recentOutboundSends.get(outboundKey(accountId, to));
+  return typeof at === "number" && at >= sinceMs;
+}
+
+/** Test helper: drop all tracked sends. */
+export function clearOutboundSendTracker(): void {
+  recentOutboundSends.clear();
+}
+
 /** Derives the target shape without parsing (and without echoing) the address. */
 export function outboundTargetKind(to: string): "stream" | "dm" | "unknown" {
   const trimmed = to?.trim() ?? "";
@@ -45,6 +98,11 @@ export function outboundTargetKind(to: string): "stream" | "dm" | "unknown" {
 export function auditOutboundSend(input: OutboundAuditInput): void {
   try {
     const accountId = input.accountId?.trim() || "default";
+    // Record before the audit write: this call only happens after the send
+    // succeeded, and the dispatch boundary consults it (see above).
+    const now = Date.now();
+    recentOutboundSends.set(outboundKey(accountId, input.to), now);
+    pruneOutboundTracker(now);
     // Resolve the data dir from the live runtime when there is one: in a gateway
     // the host provides `paths.dataDir`, and the monitor has usually registered this
     // same logger already. In the CLI fallback there is no runtime, and the shared

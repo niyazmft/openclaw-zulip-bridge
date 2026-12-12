@@ -1367,31 +1367,39 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
             reactionsEnabled,
             logVerbose: logVerboseMessage,
           });
-          if (placeholderPromise) {
-            void (async () => {
-              const phId = placeholderMessageId ?? (await placeholderPromise.catch(() => undefined));
-              if (phId) {
-                try {
-                  await editZulipMessage(client, {
-                    messageId: phId,
-                    content: "❌ Error — could not generate response",
-                  });
-                } catch (editErr) {
-                  logVerboseMessage(`zulip placeholder error cleanup failed: ${String(editErr)}`);
+          // A silent run is not an error: the #345 notice below is the right
+          // message. Posting "I encountered an error" as well made a successful
+          // action-path reply look like a double failure (found live).
+          if (dispatchError) {
+            if (placeholderPromise) {
+              void (async () => {
+                const phId =
+                  placeholderMessageId ?? (await placeholderPromise.catch(() => undefined));
+                if (phId) {
+                  try {
+                    await editZulipMessage(client, {
+                      messageId: phId,
+                      content: "❌ Error — could not generate response",
+                    });
+                  } catch (editErr) {
+                    logVerboseMessage(
+                      `zulip placeholder error cleanup failed: ${String(editErr)}`,
+                    );
+                  }
                 }
-              }
-            })();
-          }
-          // UX: Best-effort send an explanatory reply when dispatch fails in channels
-          if (!isDM) {
-            void sendMessageZulip(
-              to,
-              "⚠️ I encountered an error processing this message. Please try again.",
-              {
-                accountId: account.accountId,
-                topic,
-              },
-            ).catch(() => undefined);
+              })();
+            }
+            // UX: Best-effort send an explanatory reply when dispatch fails in channels
+            if (!isDM) {
+              void sendMessageZulip(
+                to,
+                "⚠️ I encountered an error processing this message. Please try again.",
+                {
+                  accountId: account.accountId,
+                  topic,
+                },
+              ).catch(() => undefined);
+            }
           }
           if (silentRun) {
             // A run that delivered nothing used to keep its green ✅ and say
