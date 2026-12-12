@@ -32,6 +32,42 @@ export const IDLE_BACKOFF_MAX_MS = 5_000;
 /** How often the "no message events" line may be logged while idle. */
 export const IDLE_LOG_INTERVAL_MS = 5 * 60_000;
 
+/**
+ * One `/events` batch used to start every message's agent run at once. After a
+ * poll gap (error backoff, restart, resumed queue) the whole backlog became
+ * simultaneous runs — the burst the recovery path deliberately caps at 5
+ * (#387). This is a process-wide cap: a chat bridge does not need more than a
+ * handful of concurrent turns, and the host's session lock still serializes a
+ * single topic.
+ */
+export const MAX_CONCURRENT_DISPATCH = 4;
+
+export class ConcurrencyLimiter {
+  private active = 0;
+  private readonly waiters: Array<() => void> = [];
+
+  private readonly max: number;
+
+  constructor(max: number) {
+    this.max = max;
+  }
+
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.active >= this.max) {
+      await new Promise<void>((resolve) => this.waiters.push(resolve));
+    }
+    this.active += 1;
+    try {
+      return await fn();
+    } finally {
+      this.active -= 1;
+      this.waiters.shift()?.();
+    }
+  }
+}
+
+const dispatchLimiter = new ConcurrencyLimiter(MAX_CONCURRENT_DISPATCH);
+
 export type IdlePollState = {
   /** Timestamp of the last idle-poll log line; 0 means "log the next one". */
   lastAt: number;
@@ -225,27 +261,31 @@ export async function pollOnce(params: {
           // the poll loop. The host's session locks still serialize messages
           // for the same session, while unrelated sessions can run in parallel.
           processing.push(
-            processMessage(event.message).catch((err) => {
-              core.error?.(
-                formatZulipLog("zulip message processing error", {
-                  accountId,
-                  error: String(err),
-                }),
-              );
-            }),
+            dispatchLimiter
+              .run(() => processMessage(event.message))
+              .catch((err) => {
+                core.error?.(
+                  formatZulipLog("zulip message processing error", {
+                    accountId,
+                    error: String(err),
+                  }),
+                );
+              }),
           );
         } else if (event.type === "reaction" && processReaction) {
           // Reaction triggers (#297) are dispatched the same way: never block
           // the poll loop, and never let a handler failure kill the monitor.
           processing.push(
-            processReaction(event as ZulipReactionEvent).catch((err) => {
-              core.error?.(
-                formatZulipLog("zulip reaction processing error", {
-                  accountId,
-                  error: String(err),
-                }),
-              );
-            }),
+            dispatchLimiter
+              .run(() => processReaction(event as ZulipReactionEvent))
+              .catch((err) => {
+                core.error?.(
+                  formatZulipLog("zulip reaction processing error", {
+                    accountId,
+                    error: String(err),
+                  }),
+                );
+              }),
           );
         }
         const nextEventId = Number((event as { id?: unknown })?.id);

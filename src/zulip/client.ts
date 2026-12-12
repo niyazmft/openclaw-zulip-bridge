@@ -297,7 +297,30 @@ function assertSuccess(payload: ZulipApiResponse, context: string): void {
   throw new Error(`${context}: ${payload.msg || "unknown error"}`);
 }
 
-async function zulipRequestWithRetry<T>(
+function createAbortError(): Error {
+  const error = new Error("Zulip request aborted");
+  error.name = "AbortError";
+  return error;
+}
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return delay(ms);
+  if (signal.aborted) return Promise.reject(createAbortError());
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** Exported for the timeout/abort regression tests. */
+export async function zulipRequestWithRetry<T>(
   client: ZulipClient,
   path: string,
   init?: RequestInit,
@@ -307,6 +330,13 @@ async function zulipRequestWithRetry<T>(
     maxDelayMs?: number;
     retryStatuses?: number[];
     rateLimitDelayMs?: number;
+    /**
+     * Per-attempt timeout. `0` disables it (the `/events` long-poll supplies
+     * its own, server-derived abort budget). Without one, a connection that is
+     * accepted but never answered runs until undici's 300 s default and is then
+     * retried three times — ~20 minutes for one send (#384).
+     */
+    timeoutMs?: number;
   },
 ): Promise<T> {
   const maxRetries = options?.maxRetries ?? 3;
@@ -314,6 +344,7 @@ async function zulipRequestWithRetry<T>(
   const maxDelayMs = options?.maxDelayMs ?? 30000;
   const retryStatuses = new Set(options?.retryStatuses ?? [429, 502, 503, 504]);
   const rateLimitDelayMs = options?.rateLimitDelayMs ?? baseDelayMs;
+  const timeoutMs = options?.timeoutMs ?? 30_000;
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     const url = buildZulipApiUrl(client.baseUrl, path);
@@ -322,41 +353,65 @@ async function zulipRequestWithRetry<T>(
     if (init?.body && !headers.has("Content-Type") && typeof init.body === "string") {
       headers.set("Content-Type", "application/x-www-form-urlencoded");
     }
-    let res: Response;
+
+    // Combine the caller's signal with a per-attempt timeout. An abort is
+    // terminal: no retry, and no backoff sleeps after the signal is already
+    // aborted (#384).
+    const controller = new AbortController();
+    const sourceSignal = init?.signal;
+    const onAbort = () => controller.abort();
+    if (sourceSignal) {
+      if (sourceSignal.aborted) controller.abort();
+      else sourceSignal.addEventListener("abort", onAbort, { once: true });
+    }
+    const timer =
+      timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
+
     try {
-      res = await client.fetchImpl(url, { ...init, headers });
-    } catch (err) {
-      if (attempt >= maxRetries) {
-        throw err;
+      let res: Response;
+      try {
+        res = await client.fetchImpl(url, {
+          ...init,
+          headers,
+          signal: controller.signal,
+        });
+      } catch (err) {
+        if (controller.signal.aborted || attempt >= maxRetries) {
+          throw err;
+        }
+        const backoff = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
+        await abortableDelay(backoff, controller.signal);
+        continue;
+      } finally {
+        if (timer) clearTimeout(timer);
       }
-      const backoff = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
-      // We don't always have easy access to a logger here without passing it through,
-      // but we can at least ensure the error is retryable.
-      await delay(backoff);
-      continue;
+
+      if (res.ok) {
+        return (await res.json()) as T;
+      }
+
+      const status = res.status;
+      const retryAfterMs = resolveRetryAfterMs(res);
+      const detail = await readZulipError(res);
+      const error = new Error(
+        `Zulip API ${status} ${res.statusText}: ${detail || "unknown error"}`,
+      ) as Error & { status?: number; retryAfterMs?: number };
+      error.status = status;
+      error.retryAfterMs = retryAfterMs;
+
+      if (!retryStatuses.has(status) || attempt >= maxRetries) {
+        throw error;
+      }
+
+      const base = status === 429 ? rateLimitDelayMs : baseDelayMs;
+      const backoff = Math.min(maxDelayMs, base * 2 ** attempt);
+      const waitMs =
+        retryAfterMs && retryAfterMs > 0 ? Math.min(maxDelayMs, retryAfterMs) : backoff;
+      await abortableDelay(waitMs, controller.signal);
+    } finally {
+      if (timer) clearTimeout(timer);
+      sourceSignal?.removeEventListener("abort", onAbort);
     }
-
-    if (res.ok) {
-      return (await res.json()) as T;
-    }
-
-    const status = res.status;
-    const retryAfterMs = resolveRetryAfterMs(res);
-    const detail = await readZulipError(res);
-    const error = new Error(
-      `Zulip API ${status} ${res.statusText}: ${detail || "unknown error"}`,
-    ) as Error & { status?: number; retryAfterMs?: number };
-    error.status = status;
-    error.retryAfterMs = retryAfterMs;
-
-    if (!retryStatuses.has(status) || attempt >= maxRetries) {
-      throw error;
-    }
-
-    const base = status === 429 ? rateLimitDelayMs : baseDelayMs;
-    const backoff = Math.min(maxDelayMs, base * 2 ** attempt);
-    const waitMs = retryAfterMs && retryAfterMs > 0 ? Math.min(maxDelayMs, retryAfterMs) : backoff;
-    await delay(waitMs);
   }
 
   throw new Error("Zulip API request failed after retries");
@@ -601,7 +656,9 @@ export async function getZulipEventsWithRetry(
       client,
       `/events?${qs.toString()}`,
       { signal: controller.signal },
-      { baseDelayMs: params.retryBaseDelayMs },
+      // The long-poll has its own server-derived abort budget; a 30 s request
+      // timeout would abort every healthy long-poll (#384).
+      { baseDelayMs: params.retryBaseDelayMs, timeoutMs: 0 },
     );
   } finally {
     clearTimeout(timeout);

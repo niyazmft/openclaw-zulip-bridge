@@ -32,7 +32,7 @@
  * host degrade to plain text rather than rendering unverified links.
  */
 
-const MARKER_SOURCE = "\\[\\[zulip_ref:\\s*([^\\]|]+?)\\s*(?:\\|\\s*([^\\]]+?)\\s*)?\\]\\]";
+const MARKER_PREFIX = "[[zulip_ref:";
 
 /**
  * Anchored GitHub ref matcher. The host is matched exactly — no subdomains, no
@@ -73,21 +73,38 @@ export type RefRenderOptions = {
   log?: RefLogger;
 };
 
-function markerRegex(): RegExp {
-  return new RegExp(MARKER_SOURCE, "gi");
-}
-
-/** Finds every `[[zulip_ref: url | label]]` marker, in order. */
+/**
+ * Finds every `[[zulip_ref: url | label]]` marker, in order.
+ *
+ * A lazy global regex was O(occurrences × length) when the text contained many
+ * openers and no closer: the engine rescanned to end-of-string from every
+ * prefix (measured 5.5 s at 150 KB). `indexOf` is linear (#383).
+ */
 export function findZulipRefMarkers(text: string): RefMarker[] {
   if (!text) return [];
   const markers: RefMarker[] = [];
-  const re = markerRegex();
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(text)) !== null) {
-    const url = (match[1] ?? "").trim();
-    if (!url) continue;
-    const label = (match[2] ?? "").trim();
-    markers.push({ raw: match[0], index: match.index, url, label: label || undefined });
+  let from = 0;
+  while (from < text.length) {
+    const start = text.indexOf(MARKER_PREFIX, from);
+    if (start === -1) break;
+    const bodyStart = start + MARKER_PREFIX.length;
+    const end = text.indexOf("]]", bodyStart);
+    if (end === -1) break; // no closer: `stripLeftoverMarkers` handles the text
+    const body = text.slice(bodyStart, end);
+    const pipe = body.indexOf("|");
+    const url = (pipe === -1 ? body : body.slice(0, pipe)).trim();
+    const label = (pipe === -1 ? "" : body.slice(pipe + 1)).trim();
+    // Match the old grammar: neither the URL nor the label may contain `]`.
+    // A `]` was how a crafted label could close the link syntax early.
+    if (url && !url.includes("]") && !label.includes("]")) {
+      markers.push({
+        raw: text.slice(start, end + 2),
+        index: start,
+        url,
+        label: label || undefined,
+      });
+    }
+    from = end + 2;
   }
   return markers;
 }

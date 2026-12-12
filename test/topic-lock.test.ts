@@ -106,3 +106,59 @@ test("withTopicLock: the lock is released after a run, even on error (#354)", as
   const outcome = await withTopicLock({ dir, key: "err", run: async () => "next" });
   assert.equal(outcome, "next");
 });
+
+test("withTopicLock: a live long run keeps the lock past staleMs (#385)", async () => {
+  const dir = await tmpDir();
+  const events: string[] = [];
+  const first = withTopicLock({
+    dir,
+    key: "long",
+    staleMs: 200,
+    waitMs: 3000,
+    run: async () => {
+      events.push("a:start");
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      events.push("a:end");
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const second = withTopicLock({
+    dir,
+    key: "long",
+    staleMs: 200,
+    waitMs: 3000,
+    run: async () => {
+      events.push("b:start");
+      events.push("b:end");
+    },
+  });
+
+  await Promise.all([first, second]);
+
+  assert.deepEqual(
+    events,
+    ["a:start", "a:end", "b:start", "b:end"],
+    "the heartbeat must prevent a live holder from being reclaimed",
+  );
+});
+
+test("withTopicLock: release does not delete a lock it no longer owns (#385)", async () => {
+  const dir = await tmpDir();
+  const lock = path.join(dir, "owned.lock");
+  let release!: () => void;
+  const held = withTopicLock({
+    dir,
+    key: "owned",
+    run: () => new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  // Simulate a reclaimer replacing the lock while the original holder runs.
+  await fs.writeFile(lock, "reclaimer-token");
+  release();
+  await held;
+
+  assert.equal(await fs.readFile(lock, "utf8"), "reclaimer-token");
+});
