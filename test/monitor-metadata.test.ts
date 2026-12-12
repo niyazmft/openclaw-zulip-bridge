@@ -229,6 +229,18 @@ test("actions source: describeMessageTool returns action discovery, not channel 
   assert.equal(source.includes("getChatChannelMeta"), false);
 });
 
+test("monitor source: startup work is deferred and footprint is logged (#287)", async () => {
+  const source = await fs.readFile(monitorPath, "utf8");
+  assert.equal(source.includes("const getDedupeStore = async"), true);
+  assert.equal(
+    source.includes("await dedupeStore.load();"),
+    false,
+    "the dedupe store must not load on the startup path",
+  );
+  assert.equal(source.includes("const ensureSessionArchiveRepair = ()"), true);
+  assert.equal(source.includes("zulip monitor footprint"), true);
+});
+
 test("monitor source: traceMaxContent reaches the trace manager (#382)", async () => {
   const source = await fs.readFile(monitorPath, "utf8");
   assert.equal(

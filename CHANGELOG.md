@@ -59,6 +59,9 @@ and this project adheres to [Calendar Versioning](https://calver.org/) in the fo
 ### Fixed
 - **`check:audit` audits production dependencies only, as documented** (`.npmrc` sets `include=dev`, which silently defeated `npm audit --omit=dev`, so a dev-tool advisory failed the release gate while the shipped runtime had none). The script now passes `--include=prod`.
 
+### Changed
+- **Startup no longer does work that only the first message needs (#287)**: the monitor constructed and awaited the dedupe store — a JSON read — and started the session-archive repair probe (which walks the host's session database) on the gateway's startup path, even on a host that never receives a message. Both are now created on the first inbound message; a dedupe load failure logs once and continues in memory. The monitor logs `zulip monitor footprint` (RSS/`heapUsed`) at startup so a low-RAM host can see its actual footprint, and the README documents it. Measured live: ~2.3 MiB added heap at idle, flat RSS, no per-message growth on a constrained device. `/events` stays always on — an on-demand poll start was rejected because a channel that looks connected while ignoring its first message is worse than a small idle footprint.
+
 ### Planned
 - Performance improvements for response dispatch times
 - Additional stream filtering options
