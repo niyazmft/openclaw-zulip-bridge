@@ -165,6 +165,19 @@ function sanitizeText(value: unknown, max: number): string {
   return `${collapsed.slice(0, Math.max(0, max - 1))}…`;
 }
 
+/**
+ * Renders sender- or tool-derived text as an inline code span.
+ *
+ * Zulip does not process links or wildcard mentions inside a code span, so a
+ * message title or tool detail cannot become a live phishing link or an
+ * `@all` mention posted under the bot's identity (#380). Backticks are replaced
+ * rather than escaped so the span cannot be closed early.
+ */
+export function formatUntrustedInline(value: unknown, max: number): string {
+  const text = sanitizeText(value, max).replace(/`/g, "'");
+  return text ? `\`${text}\`` : "";
+}
+
 export function formatTraceDuration(durationMs?: number): string | undefined {
   if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs < 0) {
     return undefined;
@@ -178,7 +191,7 @@ export function formatTraceDuration(durationMs?: number): string | undefined {
 function renderStep(step: TraceStep): string {
   const icon = STEP_ICON[step.status] ?? STEP_ICON.running;
   const parts = [sanitizeText(step.label, MAX_TRACE_LABEL)];
-  const detail = sanitizeText(step.detail, MAX_TRACE_DETAIL);
+  const detail = formatUntrustedInline(step.detail, MAX_TRACE_DETAIL);
   if (detail) parts.push(`— ${detail}`);
   const duration = formatTraceDuration(step.durationMs);
   if (duration) parts.push(`(${duration})`);
@@ -203,7 +216,7 @@ export function renderTraceContent(
 
   let content: string;
   if (state.status === "running") {
-    const header = `**Working** — ${sanitizeText(state.title, MAX_TRACE_TITLE) || "work item"}`;
+    const header = `**Working** — ${formatUntrustedInline(state.title, MAX_TRACE_TITLE) || "work item"}`;
     const context = state.contextLine
       ? `\n\n${sanitizeText(state.contextLine, MAX_TRACE_DETAIL)}`
       : "";
@@ -215,7 +228,7 @@ export function renderTraceContent(
     const icon = FINAL_ICON[state.status];
     const label = FINAL_LABEL[state.status];
     const summary = sanitizeText(state.summary, MAX_TRACE_TITLE);
-    const title = sanitizeText(state.title, MAX_TRACE_TITLE);
+    const title = formatUntrustedInline(state.title, MAX_TRACE_TITLE);
     const context = state.contextLine
       ? ` · ${sanitizeText(state.contextLine, MAX_TRACE_DETAIL)}`
       : "";

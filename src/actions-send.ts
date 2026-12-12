@@ -7,6 +7,7 @@ import { sendZulipStreamMessage, sendZulipPrivateMessage, uploadZulipFile } from
 import type { ZulipClient } from "./zulip/client.js";
 import { maskPII } from "./zulip/monitor-helpers.js";
 import { getZulipRuntime } from "./runtime.js";
+import { resolveZulipAccount } from "./zulip/accounts.js";
 import { auditMediaUploadBlocked, auditOutboundSend } from "./zulip/outbound-audit.js";
 import { guardChannelActionSend } from "./zulip/outbound-guard.js";
 
@@ -56,7 +57,11 @@ export function collectSendAttachmentSources(params: Record<string, unknown>): s
 export async function resolveAttachmentUrls(
   client: ZulipClient,
   sources: string[],
-  opts: { accountId?: string; onRefused?: (source: string, error: Error) => void } = {},
+  opts: {
+    accountId?: string;
+    maxBytes?: number;
+    onRefused?: (source: string, error: Error) => void;
+  } = {},
 ): Promise<string[]> {
   const logger = zulipLogger();
   const urls: string[] = [];
@@ -69,7 +74,9 @@ export async function resolveAttachmentUrls(
       const localPath = source.startsWith("file://")
         ? fileURLToPath(source)
         : source;
-      const { url } = await uploadZulipFile(client, localPath);
+      const { url } = await uploadZulipFile(client, localPath, {
+        maxBytes: opts.maxBytes,
+      });
       urls.push(url);
     } catch (err) {
       const error = err instanceof Error ? err : new Error(String(err));
@@ -111,6 +118,16 @@ export async function handleSendAction(
   // transmitted verbatim. Both used to be appended after this check, so a
   // credential placed in either reached Zulip even with blockSecretLeaks on.
   const attachmentSources = collectSendAttachmentSources(params);
+  let maxBytes = 5 * 1024 * 1024;
+  try {
+    maxBytes =
+      (resolveZulipAccount({ cfg: (cfg ?? {}) as never, accountId }).config.mediaMaxMb ??
+        5) *
+      1024 *
+      1024;
+  } catch {
+    // Keep the conservative default.
+  }
   guardChannelActionSend({
     text: [content, to, ...attachmentSources].join("\n"),
     accountId,
@@ -123,6 +140,7 @@ export async function handleSendAction(
   const refused: string[] = [];
   const attachmentUrls = await resolveAttachmentUrls(client, attachmentSources, {
     accountId,
+    maxBytes,
     onRefused: (source) => refused.push(source),
   });
   // Report a refusal instead of silently degrading to "delivered without the

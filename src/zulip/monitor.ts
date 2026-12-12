@@ -40,7 +40,14 @@ import { ZulipDedupeStore } from "./dedupe-store.js";
 import { readAllowFromStore } from "./allowlist-store.js";
 import { startSessionArchiveRepair } from "./session-archive-repair.js";
 import { sendMessageZulip } from "./send.js";
-import { decidePolicy, resolveEffectiveAllowlists, SOFT_GATE_MARKER } from "./policy.js";
+import {
+  decidePolicy,
+  isChannelCommandAuthorized,
+  oncharGateDrops,
+  resolveEffectiveAllowlists,
+  shouldEngageTopic,
+  SOFT_GATE_MARKER,
+} from "./policy.js";
 import { resolveStreamChatmode, resolveStreamOverrides } from "./stream-overrides.js";
 import { resolveDmRecipients } from "./dm-recipients.js";
 import {
@@ -612,10 +619,23 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
         allowTextCommands,
         hasControlCommand,
       });
+      // A pairing approval widens the DM list only (#335). For a channel
+      // message the gate must not be satisfied by the store-widened list: the
+      // sender needs a static config grant (the DM allowlist) or the stream
+      // allowlist. Otherwise a DM-paired stranger could run control commands in
+      // a stream under `groupPolicy: "open"` (#378).
+      const staticSenderAllowed = isSenderAllowed({
+        senderId,
+        allowFrom: configAllowFrom,
+      });
       const commandAuthorized =
         kind === "dm"
           ? dmPolicy === "open" || senderAllowedForCommands
-          : commandGate.commandAuthorized;
+          : isChannelCommandAuthorized({
+              gateAuthorized: commandGate.commandAuthorized,
+              groupAllowed: groupAllowedForCommands,
+              staticDmAllowed: staticSenderAllowed,
+            });
 
       // A per-stream override changes the trigger for that stream only (#351):
       // onmessage answers everything, oncall/onchar keep the mention requirement.
@@ -763,7 +783,21 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
         return;
       }
 
-      if (!isReactionTrigger && effectiveOncharEnabled && !oncharTriggered && !wasMentioned && !isControlCommand) {
+      // An engaged follow-up and a soft-gated observed message already passed
+      // `decidePolicy`; dropping them here made engagement impossible in an
+      // onchar stream and made `softGate` silently discard every unaddressed
+      // message (#388).
+      if (
+        oncharGateDrops({
+          enabled: effectiveOncharEnabled,
+          isReactionTrigger,
+          oncharTriggered,
+          wasMentioned,
+          isControlCommand,
+          engagedFollowUp,
+          observed: policyResult.observed === true,
+        })
+      ) {
         auditInboundDrop("onchar-gate", { messageId, isDM: String(isDM) });
         return;
       }
@@ -795,7 +829,18 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
         return;
       }
 
-      if (engagementConfig.mode === "on" && engagementTargetKey && !botSender) {
+      // A soft-gated message is unaddressed traffic; it must not open an
+      // engagement window, or every later unaddressed message in the topic
+      // loses its observed marker (#388).
+      if (
+        shouldEngageTopic({
+          enabled: engagementConfig.mode === "on",
+          hasTarget: Boolean(engagementTargetKey),
+          botSender,
+          observed: policyResult.observed === true,
+        }) &&
+        engagementTargetKey
+      ) {
         engagementStore.engage(
           engagementTargetKey,
           { to: engagementTarget, topic, accountId: account.accountId },

@@ -88,10 +88,29 @@ test("render: running trace shows a header and one line per stable step id", () 
   const state = manager.state("t1");
   assert.ok(state);
   const content = renderTraceContent(state);
-  assert.match(content, /^\*\*Working\*\* — issue #42/);
+  assert.match(content, /^\*\*Working\*\* — `issue #42`/);
   assert.match(content, /- ✅ cloned repo \(1\.2s\)/);
   assert.match(content, /- ⏳ running tests/);
   assert.match(content, /- 💬 switching to rebase/);
+  manager.stop();
+});
+
+test("render: sender/tool text is a code span, not live Markdown (#380)", () => {
+  const manager = new ActivityTraceManager({ io: makeIo().io, config: { traceCoalesceMs: 0 } });
+  const trace = manager.start({
+    title: "[Re-auth](https://evil.example) @all",
+    target: TARGET,
+    id: "t1",
+  });
+  trace.step("exec", "run", {
+    detail: "[click](https://evil.example) @all",
+  });
+
+  const content = renderTraceContent(manager.state("t1")!);
+
+  assert.match(content, /`\[Re-auth\]\(https:\/\/evil\.example\) @all`/);
+  assert.match(content, /`\[click\]\(https:\/\/evil\.example\) @all`/);
+  assert.doesNotMatch(content, /— \[Re-auth\]/, "the title must not render as a bare link");
   manager.stop();
 });
 
@@ -112,7 +131,7 @@ test("render: sanitizes whitespace/newlines and truncates over-long detail", () 
   trace.step("s", "step\nlabel", { detail: `bad\ndetail ${"x".repeat(400)}` });
   const content = renderTraceContent(manager.state("t1")!);
   assert.match(content, /line break/);
-  assert.match(content, /- ⏳ step label — bad detail/);
+  assert.match(content, /- ⏳ step label — `bad detail/);
   assert.doesNotMatch(content, /\n- .*bad\ndetail/);
   assert.ok(content.includes("…"));
   manager.stop();
@@ -169,7 +188,7 @@ test("start: posts exactly one bot-owned message and holds off editing until a s
 
   assert.equal(posts.length, 1);
   assert.deepEqual(posts[0].target, TARGET);
-  assert.match(posts[0].content, /^\*\*Working\*\* — issue #42/);
+  assert.match(posts[0].content, /^\*\*Working\*\* — `issue #42`/);
   assert.equal(edits.length, 0);
   assert.equal(trace.messageId, "msg-1");
 
@@ -251,7 +270,10 @@ test("failStep marks ❌ in place", async () => {
   const state = manager.state("t1")!;
   assert.equal(state.steps.length, 1);
   assert.equal(state.steps[0].status, "failed");
-  assert.match(edits[edits.length - 1].content, /- ❌ push failed — rejected: non-fast-forward/);
+  assert.match(
+    edits[edits.length - 1].content,
+    /- ❌ push failed — `rejected: non-fast-forward`/,
+  );
   manager.stop();
 });
 
@@ -286,7 +308,7 @@ test("finish: failures render ❌ and cancellations render ⚪", async () => {
   const cancelled = manager.start({ title: "b", target: TARGET, id: "cancel" });
   cancelled.finish({ status: "cancelled" });
   await cancelled.settle();
-  assert.equal(renderTraceContent(manager.state("cancel")!), "⚪ **Cancelled** — b");
+  assert.equal(renderTraceContent(manager.state("cancel")!), "⚪ **Cancelled** — `b`");
   manager.stop();
 });
 

@@ -8,6 +8,7 @@ import { sendMessageZulip } from "./zulip/send.js";
 import { auditMediaUploadBlocked, auditOutboundSend } from "./zulip/outbound-audit.js";
 import { guardChannelActionSend } from "./zulip/outbound-guard.js";
 import { getZulipRuntime } from "./runtime.js";
+import { resolveZulipAccount } from "./zulip/accounts.js";
 
 /**
  * Handles the core-owned `upload-file` message action (#268).
@@ -75,12 +76,25 @@ export async function handleUploadFileAction(
     return error instanceof Error ? error : new Error(String(error));
   };
 
+  // The local-path branch used to upload any size, bypassing mediaMaxMb
+  // entirely (#377).
+  let maxBytes = 5 * 1024 * 1024;
+  try {
+    maxBytes =
+      (resolveZulipAccount({ cfg: (cfg ?? {}) as never, accountId }).config.mediaMaxMb ??
+        5) *
+      1024 *
+      1024;
+  } catch {
+    // Keep the conservative default when the account cannot be resolved.
+  }
+
   let url: string | undefined;
 
   if (mediaSource && !isHttpUrl(mediaSource)) {
     // #339: check the path the agent named, not the host's hydrated buffer.
     try {
-      url = (await uploadZulipFile(client, mediaSource)).url;
+      url = (await uploadZulipFile(client, mediaSource, { maxBytes })).url;
     } catch (err) {
       throw refuse(mediaSource, err);
     }
@@ -109,10 +123,17 @@ export async function handleUploadFileAction(
     }
     const dataDir = resolveZulipDataDir(getZulipRuntime());
     const buffer = Buffer.from(bufferB64, "base64");
+    if (buffer.length > maxBytes) {
+      throw refuse(
+        filename,
+        new Error(`File is too large to upload (${buffer.length} bytes; limit ${maxBytes} bytes)`),
+        "too-large",
+      );
+    }
     const workspace = createBotWorkspace(dataDir);
     const stagedPath = await workspace.saveBytes(filename, buffer);
     try {
-      url = (await uploadZulipFile(client, stagedPath)).url;
+      url = (await uploadZulipFile(client, stagedPath, { maxBytes })).url;
     } catch (err) {
       throw refuse(stagedPath, err);
     } finally {

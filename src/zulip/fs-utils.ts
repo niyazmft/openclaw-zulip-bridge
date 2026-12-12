@@ -17,7 +17,13 @@ import { chmod, open, rename, unlink } from "node:fs/promises";
  *
  * Callers remain responsible for the path allowlist/denylist.
  */
-export async function readSafeLocalFile(filePath: string): Promise<Buffer> {
+/** Hard ceiling when the caller has no configured media limit. */
+export const DEFAULT_MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+
+export async function readSafeLocalFile(
+  filePath: string,
+  maxBytes?: number,
+): Promise<Buffer> {
   let handle;
   try {
     handle = await open(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
@@ -31,6 +37,15 @@ export async function readSafeLocalFile(filePath: string): Promise<Buffer> {
     const stats = await handle.stat();
     if (!stats.isFile()) {
       throw new Error("Only regular files can be uploaded");
+    }
+    // A local path used to be read whole regardless of `mediaMaxMb`, so a
+    // 1 GB file could OOM a low-RAM host before the upload even started (#377).
+    const limit =
+      typeof maxBytes === "number" && maxBytes > 0 ? maxBytes : DEFAULT_MAX_UPLOAD_BYTES;
+    if (stats.size > limit) {
+      throw new Error(
+        `File is too large to upload (${stats.size} bytes; limit ${limit} bytes)`,
+      );
     }
     return await handle.readFile();
   } finally {
