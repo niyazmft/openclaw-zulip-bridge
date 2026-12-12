@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 
 import { dispatchZulipReply } from "../src/zulip/reply-handler.js";
@@ -6,6 +6,10 @@ import {
   auditOutboundSend,
   clearOutboundSendTracker,
 } from "../src/zulip/outbound-audit.js";
+import { MemoryLeakBlockedError } from "../src/zulip/memory-guard.js";
+
+// The action-path delivery tracker is process-wide; isolate every test.
+beforeEach(() => clearOutboundSendTracker());
 
 // Regression guard for #326 (cause 3).
 //
@@ -529,6 +533,27 @@ test("an action-path reply counts as delivered and suppresses silent-run notices
 
   assert.equal(result.deliveredAny, true, "the action send was a real reply");
   assert.deepEqual(emptyCalls, [], "a replied run must not be reported as silent");
+});
+
+test("a memory-guard refusal counts as delivered, so no silent-run notice is added", async () => {
+  const emptyCalls: unknown[] = [];
+  const result = await dispatchZulipReply(
+    makeParams({
+      core: makeCore({ deliverText: "Niyaz Almufti lives in Istanbul" }),
+      sendText: async () => {
+        // The guard already posted the generic notice before throwing.
+        throw new MemoryLeakBlockedError([
+          { value: "Niyaz Almufti", kind: "name", high: false },
+          { value: "Istanbul", kind: "label", high: false },
+        ]);
+      },
+      onDeliverEmpty: (info: any) => emptyCalls.push(info),
+    }),
+  );
+
+  assert.equal(result.deliveredAny, true);
+  assert.equal(result.dispatchError, undefined);
+  assert.deepEqual(emptyCalls, [], "the generic notice is the reply; no second notice");
 });
 
 // ── Deliver suppression is behavioural, not just a source string (#392) ─────

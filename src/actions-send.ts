@@ -10,6 +10,8 @@ import { getZulipRuntime } from "./runtime.js";
 import { resolveZulipAccount } from "./zulip/accounts.js";
 import { auditMediaUploadBlocked, auditOutboundSend } from "./zulip/outbound-audit.js";
 import { guardChannelActionSend } from "./zulip/outbound-guard.js";
+import { enforceNoMemoryLeak } from "./zulip/memory-guard.js";
+import { sendMemoryRefusalNotice } from "./zulip/memory-notice.js";
 
 function isHttpUrl(value: string): boolean {
   return /^https?:\/\//i.test(value);
@@ -119,12 +121,14 @@ export async function handleSendAction(
   // credential placed in either reached Zulip even with blockSecretLeaks on.
   const attachmentSources = collectSendAttachmentSources(params);
   let maxBytes = 5 * 1024 * 1024;
+  let memoryGuardEnabled = true;
   try {
-    maxBytes =
-      (resolveZulipAccount({ cfg: (cfg ?? {}) as never, accountId }).config.mediaMaxMb ??
-        5) *
-      1024 *
-      1024;
+    const resolved = resolveZulipAccount({
+      cfg: (cfg ?? {}) as never,
+      accountId,
+    });
+    maxBytes = (resolved.config.mediaMaxMb ?? 5) * 1024 * 1024;
+    memoryGuardEnabled = resolved.config.blockMemoryLeaks !== false;
   } catch {
     // Keep the conservative default.
   }
@@ -133,6 +137,23 @@ export async function handleSendAction(
     accountId,
     cfg,
     source: "channel-action",
+  });
+  // Stream-only personal-memory guard (#401). Run before uploads so a refused
+  // send leaves no orphan upload, and include the attachment sources because a
+  // remote URL can itself carry a memory value.
+  await enforceNoMemoryLeak({
+    text: [content, ...attachmentSources].join("\n"),
+    to,
+    targetKind: target.kind,
+    stream: target.kind === "stream" ? target.stream : undefined,
+    topic: target.kind === "stream" ? target.topic : undefined,
+    notify: (stream, topic) => sendMemoryRefusalNotice(client, stream, topic),
+    cfg,
+    accountId,
+    enabled: memoryGuardEnabled,
+    runtime: getZulipRuntime(),
+    source: "channel-action",
+    logger: zulipLogger(),
   });
 
   // Attachments (#268): resolve media sources through the sandboxed upload
@@ -153,6 +174,20 @@ export async function handleSendAction(
   // Safety net for anything assembled after the pre-upload check: the resolved
   // attachment links and the refusal note are part of the transmitted message.
   guardChannelActionSend({ text: fullContent, accountId, cfg, source: "channel-action" });
+  await enforceNoMemoryLeak({
+    text: fullContent,
+    to,
+    targetKind: target.kind,
+    stream: target.kind === "stream" ? target.stream : undefined,
+    topic: target.kind === "stream" ? target.topic : undefined,
+    notify: (stream, topic) => sendMemoryRefusalNotice(client, stream, topic),
+    cfg,
+    accountId,
+    enabled: memoryGuardEnabled,
+    runtime: getZulipRuntime(),
+    source: "channel-action",
+    logger: zulipLogger(),
+  });
 
   // The agent's `message` tool and the CLI reach Zulip through this action, not
   // through `outbound.sendText`, so this is where their sends have to be audited

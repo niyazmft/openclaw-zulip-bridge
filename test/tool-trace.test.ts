@@ -248,7 +248,7 @@ test("trace edits redact known host credentials before they reach Zulip", async 
   assert.equal(requests[0].path, "/messages/7");
   assert.doesNotMatch(requests[0].body, /super-secret-value-12345/);
   assert.match(requests[0].body, /redacted/);
-  assert.deepEqual(warnings, ["zulip activity trace redacted credentials"]);
+  assert.deepEqual(warnings, ["zulip activity trace redacted sensitive values"]);
 });
 
 import { resolveToolTraceMatcher } from "../src/zulip/tool-trace.ts";

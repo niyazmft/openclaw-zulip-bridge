@@ -16,6 +16,7 @@ import {
 import { renderZulipRefs } from "./refs.js";
 import { redactOutboundText } from "./outbound-guard.js";
 import { hasOutboundSendSince } from "./outbound-audit.js";
+import { MemoryLeakBlockedError } from "./memory-guard.js";
 import {
   isReplyPayloadNonTerminalToolErrorWarning,
   type ReplyPayload,
@@ -494,7 +495,14 @@ export async function dispatchZulipReply(params: {
           }
         statusSink?.({ lastOutboundAt: Date.now() });
       } catch (deliverErr) {
-        deliveryError = deliverErr;
+        if (deliverErr instanceof MemoryLeakBlockedError) {
+          // The guard already posted the generic notice in the stream. Treat
+          // the turn as delivered so the monitor does not add "No reply was
+          // produced" or "I encountered an error" next to it (#401).
+          deliveredAny = true;
+        } else {
+          deliveryError = deliverErr;
+        }
         zLogger?.error?.("zulip deliver error", {
           accountId: account.accountId,
           messageId,

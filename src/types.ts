@@ -168,6 +168,11 @@ export type ZulipAccountConfig = {
    */
   blockSecretLeaks?: boolean;
   /**
+   * Refuse stream replies that contain distinctive values from the agent's
+   * `USER.md`/`MEMORY.md` (DMs exempt). Default: enabled (#401).
+   */
+  blockMemoryLeaks?: boolean;
+  /**
    * Progressive activity trace (epic #293).
    *
    * When enabled, the plugin posts **one** dedicated bot-owned status message

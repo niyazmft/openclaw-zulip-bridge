@@ -386,6 +386,9 @@
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 1440
+                },
+                "blockMemoryLeaks": {
+                  "type": "boolean"
                 }
               },
               "allOf": [
@@ -484,6 +487,9 @@
           },
           "defaultAccount": {
             "type": "string"
+          },
+          "blockMemoryLeaks": {
+            "type": "boolean"
           }
         },
         "allOf": [
@@ -882,6 +888,9 @@
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 1440
+                },
+                "blockMemoryLeaks": {
+                  "type": "boolean"
                 }
               },
               "allOf": [
@@ -980,6 +989,9 @@
           },
           "defaultAccount": {
             "type": "string"
+          },
+          "blockMemoryLeaks": {
+            "type": "boolean"
           }
         },
         "allOf": [
@@ -1190,6 +1202,10 @@
         "defaultAccount": {
           "label": "Default account",
           "help": "Account id used when no account is selected. Without it, the alphabetically first account is the default."
+        },
+        "blockMemoryLeaks": {
+          "label": "Block personal memory in streams (recommended)",
+          "help": "Refuse a stream reply that contains distinctive values from USER.md/MEMORY.md. DMs are exempt. Default: enabled."
         }
       }
     }

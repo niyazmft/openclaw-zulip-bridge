@@ -30,6 +30,7 @@ import {
   redactSecrets,
   type KnownSecret,
 } from "./secret-guard.js";
+import { loadMemoryValues, redactMemoryValues } from "./memory-guard.js";
 
 /** Which path attempted the send. Recorded on the audit line. */
 export type SecretGuardSource =
@@ -190,5 +191,21 @@ export function redactOutboundText(input: {
     ...accountKnownSecrets(input.accountId, input.apiKey),
     ...(input.extraSecrets ?? []),
   ]);
-  return redactSecrets(input.text, secrets);
+  const secretResult = redactSecrets(input.text, secrets);
+  if (secretResult.redacted === 0 && !input.text) return secretResult;
+  // Edits (agent edit, trace, thinking placeholder) must not rewrite a message
+  // with personal memory either; redact rather than refuse (#401).
+  try {
+    const values = loadMemoryValues({
+      cfg: input.cfg,
+      runtime: getZulipRuntime(),
+    });
+    const memoryResult = redactMemoryValues(secretResult.text, values);
+    return {
+      text: memoryResult.text,
+      redacted: secretResult.redacted + memoryResult.redacted,
+    };
+  } catch {
+    return secretResult;
+  }
 }

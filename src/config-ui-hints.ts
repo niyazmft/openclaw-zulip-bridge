@@ -41,6 +41,10 @@ export const zulipChannelConfigUiHints = {
     label: "Block Credential Leaks (recommended)",
     help: "Refuse to send a Zulip message containing a credential value from the host config, so an agent cannot paste secrets into chat. Names only where the credential came from, never its value. Default: enabled.",
   },
+  blockMemoryLeaks: {
+    label: "Block personal memory in streams (recommended)",
+    help: "Refuse a stream reply that contains distinctive values from USER.md/MEMORY.md (emails, handles, URLs, names and similar notes). DMs are exempt. Default: enabled.",
+  },
   activityTrace: {
     label: "Activity trace (progressive status message)",
     help: "Post one dedicated bot-owned status message per work item and edit it in place as the agent works, so the topic shows progress instead of only the final reply. Status detail edits the trace; actionable results stay separate messages. Adds outbound writes (~600ms per Zulip edit). Default: disabled.",
