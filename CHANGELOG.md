@@ -7,6 +7,13 @@ and this project adheres to [Calendar Versioning](https://calver.org/) in the fo
 
 ## [Unreleased]
 
+### Planned
+- Performance improvements for response dispatch times
+- Additional stream filtering options
+- Enhanced error recovery
+
+## [2026.12.0] - 2026-12-13
+
 ### Fixed
 - **The two unverified audit findings are resolved (#372)**: (1) the inbound system event echoed the user-controlled display name and a message preview into a `System:`-labelled runtime-context line; on hosts using the legacy (unescaped) projection a newline in a display name became an extra `System:` line. It now carries only a fixed `Zulip message <id> received` label — the body already reaches the agent through the sanitized inbound envelope. (2) A duplicate start for one account created two monitors with independent dedupe caches and a shared activity-trace registry. The monitor now holds an in-process per-account slot: a new start aborts the previous instance and waits briefly, the combined abort signal covers host and takeover, and a shutting-down monitor no longer unregisters a newer monitor's trace manager.
 - **Low-priority audit backlog (#372)**: (1) the persisted allowlist's wildcard rejection ran on the raw list, so a prefixed spelling (`user:*`, `@*`) normalized to `*` and authorized everyone — it now normalizes first; (2) an allowlist entry written as a numeric Zulip user id could never match a sender, because `senderId` is the email whenever one exists — allowlist checks now consider both identities; (3) the `streams` allowlist matched case/whitespace-sensitively while every other stream comparison normalizes; (4) session recovery called `handleMessage` directly, so re-dispatched turns bypassed the per-sender rate limit, and it ran recovered stream mentions under a hardcoded DM-shaped session key — both now go through the shared dispatcher and keep the real stream/topic shape with a fresh session suffix; (5) attachments were downloaded before the empty-body gate, orphaning temp files for a turn that was then dropped; (6) the audit logger issued `mkdir` + `stat` for every line — the directory is cached and the size is checked only when the written bytes could cross the rotation limit; (7) shutdown neither drained nor cancelled queued dispatches, and a queued turn had already claimed its dedupe key, so it was lost on restart — shutdown now waits (bounded), cancels still-queued turns, releases their dedupe keys and audits `dispatch_shutdown_pending`; (8) a per-call `onCapReached` hook was computed but the instance hook was called; (9) the `message`-tool/CLI action path skipped markdown-table conversion and actionable-refs rendering; (10) a replayed reaction event cost two Zulip API calls before its dedupe check — the reaction path now peeks (without claiming) first. Documentation drift was corrected in README, SECURITY, AGENTS and the manifest `uiHints` (which was missing 21 schema keys; the parity test now checks both directions).
@@ -63,11 +70,6 @@ and this project adheres to [Calendar Versioning](https://calver.org/) in the fo
 
 ### Changed
 - **Startup no longer does work that only the first message needs (#287)**: the monitor constructed and awaited the dedupe store — a JSON read — and started the session-archive repair probe (which walks the host's session database) on the gateway's startup path, even on a host that never receives a message. Both are now created on the first inbound message; a dedupe load failure logs once and continues in memory. The monitor logs `zulip monitor footprint` (RSS/`heapUsed`) at startup so a low-RAM host can see its actual footprint, and the README documents it. Measured live: ~2.3 MiB added heap at idle, flat RSS, no per-message growth on a constrained device. `/events` stays always on — an on-demand poll start was rejected because a channel that looks connected while ignoring its first message is worse than a small idle footprint.
-
-### Planned
-- Performance improvements for response dispatch times
-- Additional stream filtering options
-- Enhanced error recovery
 
 ## [2026.9.3] - 2026-10-23
 
