@@ -12,6 +12,11 @@ and this project adheres to [Calendar Versioning](https://calver.org/) in the fo
 - Additional stream filtering options
 - Enhanced error recovery
 
+## [2026.12.2] - 2026-12-13
+
+### Security
+- **History context only includes senders the stream allowlist trusts (#406)**: the harvest rendered every participant's text and display name into the agent prompt, including people who could not trigger the agent. The block now includes a message only when its sender is allowed by the effective stream allowlist (or the DM-list fallback) or is the bot itself; `groupPolicy: "open"` still includes everyone. Unauthorised chatter stays visible in Zulip but never becomes agent context.
+
 ## [2026.12.1] - 2026-12-13
 
 ### Fixed

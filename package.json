@@ -1,6 +1,6 @@
 {
   "name": "@niyazmft/openclaw-zulip",
-  "version": "2026.12.1",
+  "version": "2026.12.2",
   "description": "OpenClaw Zulip channel plugin",
   "repository": {
     "type": "git",
