@@ -260,7 +260,7 @@ Or reference sandboxed local paths from a `send` action's `media` field:
 }
 ```
 
-`upload-file` stages the bytes in the bot workspace (`{dataDir}/workspace/`, path-traversal rejected, pruned after an hour) before uploading. Attachments are read only from the system temp directory, the data dir or the bot workspace, symlinks are refused, and config, credential and session files are refused explicitly even though they sit under the data dir. A relative path (e.g. `workspace/image.png`) is tried against the agent workspace, then the data dir, then the process working directory.
+`upload-file` validates the path the agent named and uploads it directly; only a buffer-only call (no local path) is staged in the bot workspace (`{dataDir}/workspace/`, path-traversal rejected, pruned after an hour). Attachments are read only from the system temp directory, the data dir or the bot workspace, symlinks are refused, and config, credential and session files are refused explicitly even though they sit under the data dir. A relative path (e.g. `workspace/image.png`) is tried against the agent workspace, then the data dir, then the process working directory.
 
 ## Progressive Activity Trace
 

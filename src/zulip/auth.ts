@@ -33,6 +33,13 @@ export function normalizeAllowList(entries: Array<string | number>): string[] {
  */
 export function isSenderAllowed(params: {
   senderId: string;
+  /**
+   * Additional stable identities for the same sender. Zulip events carry both
+   * an email and a numeric user id, and an allowlist may name either one; the
+   * primary `senderId` is normally the email, so a numeric entry would never
+   * match without this.
+   */
+  senderIds?: string[];
   allowFrom: string[];
 }): boolean {
   const allowFrom = params.allowFrom;
@@ -42,6 +49,10 @@ export function isSenderAllowed(params: {
   if (allowFrom.includes("*")) {
     return true;
   }
-  const normalizedSenderId = normalizeAllowEntry(params.senderId);
-  return allowFrom.some((entry) => entry === normalizedSenderId);
+  const normalized = new Set(
+    [params.senderId, ...(params.senderIds ?? [])]
+      .map((value) => normalizeAllowEntry(String(value ?? "")))
+      .filter(Boolean),
+  );
+  return allowFrom.some((entry) => normalized.has(entry));
 }

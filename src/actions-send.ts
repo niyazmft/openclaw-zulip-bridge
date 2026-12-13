@@ -12,6 +12,7 @@ import { auditMediaUploadBlocked, auditOutboundSend } from "./zulip/outbound-aud
 import { guardChannelActionSend } from "./zulip/outbound-guard.js";
 import { enforceNoMemoryLeak } from "./zulip/memory-guard.js";
 import { sendMemoryRefusalNotice } from "./zulip/memory-notice.js";
+import { renderZulipRefs } from "./zulip/refs.js";
 
 function isHttpUrl(value: string): boolean {
   return /^https?:\/\//i.test(value);
@@ -122,6 +123,7 @@ export async function handleSendAction(
   const attachmentSources = collectSendAttachmentSources(params);
   let maxBytes = 5 * 1024 * 1024;
   let memoryGuardEnabled = true;
+  let renderRefs = false;
   try {
     const resolved = resolveZulipAccount({
       cfg: (cfg ?? {}) as never,
@@ -129,6 +131,7 @@ export async function handleSendAction(
     });
     maxBytes = (resolved.config.mediaMaxMb ?? 5) * 1024 * 1024;
     memoryGuardEnabled = resolved.config.blockMemoryLeaks !== false;
+    renderRefs = resolved.config.renderRefs === true;
   } catch {
     // Keep the conservative default.
   }
@@ -170,7 +173,30 @@ export async function handleSendAction(
     refused.length > 0
       ? `_(${refused.length} attachment(s) refused by the upload security check)_`
       : "";
-  const fullContent = [content, ...attachmentUrls, refusalNote].filter(Boolean).join("\n\n");
+  let fullContent = [content, ...attachmentUrls, refusalNote].filter(Boolean).join("\n\n");
+  // The action path is what the agent's `message` tool and the CLI use, so it
+  // must apply the same rendering as `sendMessageZulip`: markdown tables for
+  // the configured mode, and (when enabled) validated `[[zulip_ref: …]]`
+  // links. These used to apply to reply-path sends only (#372).
+  try {
+    const runtime = getZulipRuntime();
+    const tableMode = runtime.channel?.text?.resolveMarkdownTableMode?.({
+      cfg: (cfg ?? {}) as never,
+      channel: "zulip",
+      accountId,
+    });
+    if (typeof runtime.channel?.text?.convertMarkdownTables === "function") {
+      fullContent = runtime.channel.text.convertMarkdownTables(fullContent, tableMode);
+    }
+  } catch {
+    // Rendering is cosmetic; never fail the send over it.
+  }
+  if (renderRefs) {
+    fullContent = await renderZulipRefs(fullContent, {
+      enabled: true,
+      log: (message, meta) => zulipLogger()?.info?.(message, meta),
+    });
+  }
   // Safety net for anything assembled after the pre-upload check: the resolved
   // attachment links and the refusal note are part of the transmitted message.
   guardChannelActionSend({ text: fullContent, accountId, cfg, source: "channel-action" });

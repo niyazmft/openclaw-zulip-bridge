@@ -96,7 +96,17 @@ export type SessionQueueHooks = {
   onCapReached?: (info: { sessionKey: string; waiting: number; cap: number }) => void;
   /** A run outlived the stall bound, so its followers were released (#353). */
   onStalled?: (info: { sessionKey: string; activeSeconds: number }) => void;
+  /** A queued turn was dropped instead of started because the queue shut down. */
+  onCancelled?: (info: { sessionKey: string; waiting: number }) => void;
 };
+
+/** Thrown to a queued caller whose turn was cancelled at shutdown. */
+export class DispatchCancelledError extends Error {
+  constructor() {
+    super("Zulip session queue is shutting down; the queued turn was not started.");
+    this.name = "DispatchCancelledError";
+  }
+}
 
 export function resolveSessionQueueConfig(input?: SessionQueueInput): SessionQueueConfig {
   const mode: QueueMode = input?.queueMode === "followup" ? "followup" : "off";
@@ -134,6 +144,7 @@ export class SessionDispatchQueue {
   /** Resolves when the session's most recently accepted task finishes. */
   private readonly tails = new Map<string, Promise<void>>();
   private readonly waiting = new Map<string, number>();
+  private closed = false;
 
   constructor(opts: {
     config?: SessionQueueConfig;
@@ -174,12 +185,18 @@ export class SessionDispatchQueue {
     /** Per-call hooks, e.g. to mark *this* message as waiting. Override the instance hooks. */
     callHooks?: SessionQueueHooks,
   ): Promise<T> {
-    if (this.mode === "off") {
-      return this.invoke(sessionKey, task);
-    }
     const onQueued = callHooks?.onQueued ?? this.hooks.onQueued;
     const onDequeued = callHooks?.onDequeued ?? this.hooks.onDequeued;
     const onCapReached = callHooks?.onCapReached ?? this.hooks.onCapReached;
+    const onCancelled = callHooks?.onCancelled ?? this.hooks.onCancelled;
+
+    if (this.closed) {
+      onCancelled?.({ sessionKey, waiting: this.waitingCount(sessionKey) });
+      throw new DispatchCancelledError();
+    }
+    if (this.mode === "off") {
+      return this.invoke(sessionKey, task);
+    }
 
     const previous = this.tails.get(sessionKey);
     if (!previous) {
@@ -197,7 +214,7 @@ export class SessionDispatchQueue {
         waiting: waiting - 1,
         cap: this.cap,
       });
-      this.hooks.onCapReached?.({ sessionKey, waiting: waiting - 1, cap: this.cap });
+      onCapReached?.({ sessionKey, waiting: waiting - 1, cap: this.cap });
       return this.start(sessionKey, task);
     }
 
@@ -216,6 +233,13 @@ export class SessionDispatchQueue {
         const remaining = Math.max(0, (this.waiting.get(sessionKey) ?? 1) - 1);
         if (remaining > 0) this.waiting.set(sessionKey, remaining);
         else this.waiting.delete(sessionKey);
+      }
+      if (this.closed) {
+        // The gateway is stopping: do not start a queued turn that would be
+        // abandoned mid-flight. The caller releases its dedupe claim so the
+        // message can be processed after the restart (#372).
+        onCancelled?.({ sessionKey, waiting });
+        throw new DispatchCancelledError();
       }
       onDequeued?.({ sessionKey });
       // Arm the stall bound when this follower *starts*, not when it was
@@ -263,6 +287,41 @@ export class SessionDispatchQueue {
       ),
     );
     return result;
+  }
+
+  /** Total turns waiting behind an active run across every session. */
+  waitingCountAll(): number {
+    let total = 0;
+    for (const count of this.waiting.values()) total += count;
+    return total;
+  }
+
+  /**
+   * Stop starting queued turns and wait (bounded) for active ones.
+   *
+   * A graceful gateway stop used to abandon both in-flight and queued turns
+   * silently: the queued ones had already claimed their dedupe key, so after a
+   * restart they were dropped as duplicates and never answered (#372). This
+   * waits up to `timeoutMs` for active sessions, cancels anything still
+   * queued, and reports what remained.
+   */
+  async shutdown(timeoutMs = 5000): Promise<{ pending: number; timedOut: boolean }> {
+    this.closed = true;
+    const tails = [...this.tails.values()];
+    if (tails.length === 0) return { pending: this.waitingCountAll(), timedOut: false };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<"timeout">((resolve) => {
+      // Deliberately **not** unref'd: the caller awaits this bound, and on
+      // Node 22 an unref'd timer lets the event loop resolve while the promise
+      // is still pending (the test runner reports that as a cancelled test).
+      timer = setTimeout(() => resolve("timeout"), Math.max(1, timeoutMs));
+    });
+    const settled = Promise.all(tails.map((tail) => tail.catch(() => undefined))).then(
+      () => "settled" as const,
+    );
+    const outcome = await Promise.race([settled, timeout]);
+    if (timer) clearTimeout(timer);
+    return { pending: this.waitingCountAll(), timedOut: outcome === "timeout" };
   }
 
   /** Opens the session's tail gate after the run outlives the stall bound. */

@@ -1206,6 +1206,111 @@
         "blockMemoryLeaks": {
           "label": "Block personal memory in streams (recommended)",
           "help": "Refuse a stream reply that contains distinctive values from USER.md/MEMORY.md. DMs are exempt. Default: enabled."
+        },
+        "name": {
+          "label": "Account name",
+          "description": "Optional display name for this Zulip account in the host UI.",
+          "sensitive": false
+        },
+        "enabled": {
+          "label": "Enabled",
+          "description": "Whether this Zulip account is enabled. Disabling it stops the monitor without deleting its config.",
+          "sensitive": false
+        },
+        "capabilities": {
+          "label": "Channel capabilities",
+          "description": "Optional capability overrides for this account (advanced; usually left unset).",
+          "sensitive": false
+        },
+        "markdown": {
+          "label": "Markdown settings",
+          "description": "Optional markdown rendering overrides for outbound Zulip messages.",
+          "sensitive": false
+        },
+        "streaming": {
+          "label": "Streaming replies",
+          "description": "Stream partial replies when the host supports it. Zulip edits are ~600ms round-trips, so leave this off unless the extra round-trips are acceptable.",
+          "sensitive": false
+        },
+        "mediaMaxMb": {
+          "label": "Max media size (MB)",
+          "description": "Maximum size of a local file or downloaded attachment. Default: 5.",
+          "sensitive": false
+        },
+        "reactions": {
+          "label": "Reaction settings",
+          "description": "Emoji used for status reactions: onStart (eyes), onSuccess (check), onError (warning), onQueued (hourglass), onClear.",
+          "sensitive": false
+        },
+        "textChunkLimit": {
+          "label": "Text chunk limit",
+          "description": "Maximum characters per outbound message chunk. Default: 4000.",
+          "sensitive": false
+        },
+        "chunkMode": {
+          "label": "Chunk mode",
+          "description": "How long replies are split across messages.",
+          "sensitive": false
+        },
+        "blockStreamingCoalesce": {
+          "label": "Block streaming coalescing",
+          "description": "Merge streamed reply blocks into fewer message edits.",
+          "sensitive": false
+        },
+        "enableAdminActions": {
+          "label": "Enable admin actions",
+          "description": "Allow stream create/edit/delete and other admin actions. Requires a Zulip admin bot; keep off unless needed. Default: off.",
+          "sensitive": false
+        },
+        "engagementMode": {
+          "label": "Sticky topic engagement",
+          "description": "After a mention, keep answering follow-ups in that topic without a fresh @mention until an idle timeout expires. Clears the mention gate only: allowlists, the command gate and the per-sender rate limit still apply, and a bot message never engages a topic. \"off\" (default) or \"on\".",
+          "sensitive": false
+        },
+        "engagementScope": {
+          "label": "Engagement scope",
+          "description": "What stays engaged after a mention: \"topic\" (default) — the whole conversation; \"user\" — the same person across topics.",
+          "sensitive": false
+        },
+        "engagementTtlMinutes": {
+          "label": "Engagement idle timeout (minutes)",
+          "description": "How long a topic stays engaged without traffic before a re-mention is required again. Clamped to 1-1440. Default: 30.",
+          "sensitive": false
+        },
+        "engagementExpiryNotice": {
+          "label": "Engagement expiry notice",
+          "description": "Post a short line when a sticky engagement window expires, so the room knows the bot stopped following the topic. Default: on.",
+          "sensitive": false
+        },
+        "softGate": {
+          "label": "Soft gate",
+          "description": "Dispatch every monitored stream message, marking the ones that do not address the bot as observed traffic so it can stay silent. The marker rides the agent body only; allowlists, the command gate and the rate limit still apply. Off by default.",
+          "sensitive": false
+        },
+        "streamOverrides": {
+          "label": "Per-stream chatmode overrides",
+          "description": "Map a stream name to {\"chatmode\": \"oncall\" | \"onmessage\" | \"onchar\"} to change the trigger for that stream only. Matching is case-insensitive; the allowlists, group policy, command gate and rate limit still apply. Malformed entries are ignored and logged.",
+          "sensitive": false
+        },
+        "traceToolMatcher": {
+          "label": "Trace tool matcher",
+          "description": "Tool names the activity-trace hook watches, comma- or space-separated (e.g. exec,read). A leading ! excludes a tool. Empty keeps the default exec.",
+          "sensitive": false
+        },
+        "traceMaxContent": {
+          "label": "Trace board max characters",
+          "description": "Hard cap on the rendered status board so it stays a compact summary. Clamped to 500-20000. Default: 3500.",
+          "sensitive": false
+        },
+        "queueMaxActiveSeconds": {
+          "label": "Queue max active seconds",
+          "description": "Release a session whose run has been active longer than this, so one hung turn cannot wedge its topic. Clamped to 30-86400. Default: 1800.",
+          "sensitive": false
+        },
+        "topicLockDir": {
+          "label": "Topic lock directory",
+          "description": "Serialize turns in one topic across bot processes or gateway instances sharing a host, using an O_EXCL lockfile in this directory. Best-effort; a lock older than 60s is reclaimed and the wait is bounded (10s). Unset disables it.",
+          "sensitive": false
         }
       }
     }

@@ -166,17 +166,17 @@ export async function recoverInterruptedMessages(params: {
         topic: msg.subject ? maskPII(String(msg.subject)) : undefined,
       });
 
-      // A fresh session key avoids reusing the dead one from the previous
-      // gateway instance. The pattern matches the host's Zulip DM sessions:
-      // agent:{agentId}:zulip:direct:{email}
-      const recoveryKey = `agent:main:zulip:direct:${senderEmail}:recovery:${Date.now()}`;
-      (msg as any)._recoverySessionKey = recoveryKey;
+      // A fresh session avoids reusing the dead one from the previous gateway
+      // instance. The monitor appends a recovery suffix to the *resolved*
+      // session key instead of hardcoding a DM-shaped key here: a recovered
+      // stream mention must keep its stream/topic session shape, and the agent
+      // id comes from the host's route, not from this module.
+      (msg as any)._recoveryFreshSession = true;
       (msg as any)._recoveryBypassDedupe = true;
 
-      logger?.info?.("zulip recovery: using fresh session key", {
+      logger?.info?.("zulip recovery: using a fresh session key", {
         accountId,
         messageId,
-        recoveryKey,
       });
 
       // Re-dispatch the message with a fresh session.

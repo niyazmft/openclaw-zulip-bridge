@@ -26,6 +26,36 @@ test("isSenderAllowed matches the exact normalized sender id", () => {
   );
 });
 
+test("isSenderAllowed matches a numeric allowlist entry via senderIds", () => {
+  // Zulip events carry both an email and a numeric user id. `senderId` is the
+  // email when present, so a numeric entry needs the secondary identity (#372).
+  assert.equal(
+    isSenderAllowed({
+      senderId: "admin@good.com",
+      senderIds: ["admin@good.com", "1032616"],
+      allowFrom: ["1032616"],
+    }),
+    true,
+  );
+  // Callers normalize config entries before matching (`normalizeAllowList`).
+  assert.equal(
+    isSenderAllowed({
+      senderId: "admin@good.com",
+      senderIds: ["admin@good.com", "1032616"],
+      allowFrom: normalizeAllowList(["user:1032616"]),
+    }),
+    true,
+  );
+  assert.equal(
+    isSenderAllowed({
+      senderId: "attacker@evil.com",
+      senderIds: ["attacker@evil.com", "999"],
+      allowFrom: ["1032616"],
+    }),
+    false,
+  );
+});
+
 test("isSenderAllowed rejects a non-allowlisted id", () => {
   assert.equal(
     isSenderAllowed({ senderId: "attacker@evil.com", allowFrom: ["admin@good.com"] }),

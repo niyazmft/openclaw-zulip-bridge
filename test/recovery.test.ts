@@ -74,7 +74,11 @@ test("recovery scans DMs and stream mentions and preserves stream/topic", async 
   assert.deepEqual(calls, ["private", "mentioned"]);
   assert.equal(handled[0].stream_id, 42);
   assert.equal(handled[0].subject, "release-plan");
-  assert.match(handled[0]._recoverySessionKey, /recovery:/);
+  assert.equal(
+    handled[0]._recoveryFreshSession,
+    true,
+    "the monitor must start a fresh session for a recovery",
+  );
   assert.equal(handled[0]._recoveryBypassDedupe, true, "the dedupe gate must not eat a recovery");
 });
 

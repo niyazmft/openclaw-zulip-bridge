@@ -35,6 +35,22 @@ test("ZulipDedupeStore: basic duplicate suppression", async () => {
   assert.equal(await store.check(key, now + 1), true, "Second check should be true");
 });
 
+test("ZulipDedupeStore: release lets a claimed key be processed again", async () => {
+  const accountId = `test_release_${Math.random()}`;
+  const store = new ZulipDedupeStore({
+    accountId,
+    runtime: mockRuntime,
+    ttlMs: 1000,
+    maxSize: 10,
+  });
+  const key = "msg-cancelled-at-shutdown";
+  const now = Date.now();
+  assert.equal(await store.check(key, now), false);
+  assert.equal(await store.check(key, now + 1), true);
+  store.release(key);
+  assert.equal(await store.check(key, now + 2), false, "a released key is not a duplicate");
+});
+
 test("ZulipDedupeStore: TTL expiry", async () => {
   const accountId = `test_ttl_${Math.random()}`;
   const ttlMs = 100;

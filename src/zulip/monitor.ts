@@ -31,6 +31,7 @@ import {
   formatZulipLog,
   maskPII,
   delay,
+  combineAbortSignals,
   isMonitoredStream,
   trackConversationMetadata,
   pruneMapBySize,
@@ -118,6 +119,19 @@ const RECENT_MESSAGE_TTL_MS = 5 * 60_000;
 const RECENT_MESSAGE_MAX = 2000;
 const DEFAULT_TOPIC = "general";
 
+/**
+ * One monitor per account per data dir, enforced in-process (#372).
+ *
+ * The installed host normally aborts the previous lifetime before a restart,
+ * but the plugin must not depend on that: two monitors for one account each
+ * load their own dedupe store (neither sees the other's live keys) and share
+ * the activity-trace registry, so a duplicate start means double replies or a
+ * clobbered trace. A new start aborts the previous one and waits briefly.
+ */
+type ActiveMonitor = { controller: AbortController; done: Promise<void> };
+const activeMonitors = new Map<string, ActiveMonitor>();
+const MONITOR_HANDOFF_TIMEOUT_MS = 5_000;
+
 export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise<void> {
   const core = getZulipRuntime();
   core.log?.(formatZulipLog("zulip monitor starting", { accountId: opts.accountId }));
@@ -152,6 +166,12 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
   // Platform workaround (see ./session-archive-repair.ts). Stopped in `finally`.
   let stopSessionArchiveRepair: (() => void) | undefined;
 
+  // In-process ownership (#372). Assigned after credential resolution so a
+  // failed start cannot abort a healthy monitor.
+  let monitorKey: string | undefined;
+  let monitorEntry: ActiveMonitor | undefined;
+  let resolveMonitorDone: (() => void) | undefined;
+
   // Progressive activity trace (epic #293). Opt-in; stopped/unregistered in `finally`.
   let activityTraceManager: ActivityTraceManager | undefined;
   let activityTraceAccountId: string | undefined;
@@ -173,6 +193,29 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
       botUsername,
       baseUrl,
     } = await initializeZulipMonitor({ opts, core });
+
+    // One monitor per account per data dir (#372): abort the previous one and
+    // wait (bounded) before claiming ownership. The host normally does this,
+    // but the plugin cannot rely on it.
+    monitorKey = `${dataDir}::${account.accountId}`;
+    const previousMonitor = activeMonitors.get(monitorKey);
+    if (previousMonitor) {
+      logger?.warn?.(
+        "zulip monitor already active for this account; stopping the previous instance",
+        { accountId: account.accountId },
+      );
+      previousMonitor.controller.abort();
+      await Promise.race([previousMonitor.done, delay(MONITOR_HANDOFF_TIMEOUT_MS)]);
+    }
+    const monitorController = new AbortController();
+    const monitorDone = new Promise<void>((resolve) => {
+      resolveMonitorDone = resolve;
+    });
+    monitorEntry = { controller: monitorController, done: monitorDone };
+    activeMonitors.set(monitorKey, monitorEntry);
+    // Every wait and dispatch uses the combined signal, so either the host's
+    // abort or a takeover stops this monitor.
+    const abortSignal = combineAbortSignals(opts.abortSignal, monitorController.signal);
 
     const logVerboseMessage = logger && core.logging?.shouldLogVerbose && core.logging.shouldLogVerbose()
       ? (message: string) => logger.debug?.(message)
@@ -293,7 +336,7 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
         stopSessionArchiveRepair = startSessionArchiveRepair({
           dataDir,
           mode: accountSection.sessionArchiveRepair ?? account.config.sessionArchiveRepair,
-          signal: opts.abortSignal,
+          signal: abortSignal,
           logger: logger ?? undefined,
         });
       } catch (err) {
@@ -532,8 +575,12 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
       if (!senderId) {
         return;
       }
-      
-      
+      // An allowlist may name either identity Zulip gives us: the email or the
+      // numeric user id. `senderId` is the email whenever it exists, so pass
+      // both or a numeric entry can never match.
+      const senderIds = [message.sender_email, String(message.sender_id ?? "")].filter(
+        (value): value is string => Boolean(value),
+      );
       if (senderId === botEmail || String(message.sender_id) === botUserId) {
         return;
       }
@@ -620,11 +667,13 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
       // ⚡ Performance: Use cached disk-based allowlist (30s TTL)
       let senderAllowedForCommands = isSenderAllowed({
         senderId,
+        senderIds,
         allowFrom: configAllowFrom,
       });
 
       let groupAllowedForCommands = isSenderAllowed({
         senderId,
+        senderIds,
         allowFrom: configGroupAllowFromFallback,
       });
 
@@ -647,12 +696,14 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
         if (!senderAllowedForCommands) {
           senderAllowedForCommands = isSenderAllowed({
             senderId,
+            senderIds,
             allowFrom: effectiveAllowFrom,
           });
         }
         if (!groupAllowedForCommands) {
           groupAllowedForCommands = isSenderAllowed({
             senderId,
+            senderIds,
             allowFrom: effectiveGroupAllowFrom,
           });
         }
@@ -680,6 +731,7 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
       // a stream under `groupPolicy: "open"` (#378).
       const staticSenderAllowed = isSenderAllowed({
         senderId,
+        senderIds,
         allowFrom: configAllowFrom,
       });
       const commandAuthorized =
@@ -856,17 +908,6 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
         return;
       }
 
-      // Download attachments only for messages that passed policy checks
-      const { mediaPaths, mediaTypes, mediaUrls } = await downloadAttachments({
-        core,
-        uploadUrls,
-        baseUrl,
-        authHeader: client.authHeader,
-        mediaMaxBytes,
-        accountId: account.accountId,
-        messageId,
-      });
-
       const effectiveWasMentioned =
         wasMentioned || (isControlCommand && commandAuthorized) || oncharTriggered;
 
@@ -882,6 +923,19 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
         });
         return;
       }
+
+      // Download attachments only after the empty-body gate: a mention-only or
+      // unparseable message used to fetch every attachment first, then drop the
+      // turn, leaving orphaned temp files for nothing (#372).
+      const { mediaPaths, mediaTypes, mediaUrls } = await downloadAttachments({
+        core,
+        uploadUrls,
+        baseUrl,
+        authHeader: client.authHeader,
+        mediaMaxBytes,
+        accountId: account.accountId,
+        messageId,
+      });
 
       // A soft-gated message is unaddressed traffic; it must not open an
       // engagement window, or every later unaddressed message in the topic
@@ -940,10 +994,7 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
       // inbound turns so one long/broken conversation cannot bloat context for
       // every future message in the same DM. Streams and topics keep stable keys.
       let baseSessionKey = route.sessionKey ?? `zulip:${account.accountId}:${channelId}`;
-      // to avoid the dead session from the previous gateway instance.
-      if ((message as any)._recoverySessionKey) {
-        baseSessionKey = (message as any)._recoverySessionKey;
-      } else if (isDM) {
+      if (isDM) {
         const turnLimit = account.dmSessionTurnLimit ?? 20;
         if (turnLimit > 0) {
           const dmTurnCount = (dmBaseMessageCounts.get(baseSessionKey) ?? 0) + 1;
@@ -960,7 +1011,13 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
         baseSessionKey,
         threadId: topic !== DEFAULT_TOPIC ? topic : undefined,
       });
-      const sessionKey = threadKeys.sessionKey;
+      // A recovered turn gets a new session but keeps its real stream/topic
+      // shape (#372): the suffix is applied after thread resolution, so a
+      // recovered stream mention no longer runs under a DM-shaped key.
+      let sessionKey = threadKeys.sessionKey;
+      if ((message as any)._recoveryFreshSession) {
+        sessionKey = `${sessionKey}:recovery:${Date.now()}`;
+      }
 
       const { conversationTurn, sessionGapSeconds, topicChanged } = trackConversationMetadata({
         sessionKey,
@@ -981,14 +1038,21 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
             .replace(/\s+/g, " ")
             .slice(0, 160)
         : bodyText.replace(/\s+/g, " ").slice(0, 160);
-      const inboundLabel =
+      // The system event is a host-runtime notification, not a message body:
+      // the body already reaches the agent through `formatInboundEnvelope`,
+      // which the host sanitizes. Echoing the preview (and raw display/stream
+      // names) here duplicated untrusted text into a `System:`-labelled line;
+      // on hosts with the legacy (unescaped) runtime-context projection a
+      // newline in a display name became an extra `System:` line (#372).
+      core.system.enqueueSystemEvent(
         kind === "dm"
-          ? `Zulip DM from ${senderName}`
-          : `Zulip message in ${roomLabel} from ${senderName}`;
-      core.system.enqueueSystemEvent(`${inboundLabel}: ${preview}`, {
-        sessionKey,
-        contextKey: `zulip:message:${messageId}`,
-      });
+          ? `Zulip DM ${messageId} received`
+          : `Zulip message ${messageId} received`,
+        {
+          sessionKey,
+          contextKey: `zulip:message:${messageId}`,
+        },
+      );
 
       const timestamp = message.timestamp ? message.timestamp * 1000 : undefined;
       const textWithId = `${bodyText}\n[zulip message id: ${messageId}]`;
@@ -1249,7 +1313,7 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
             traceManager: activityTraceManager,
             traceTitle: preview,
             contextLine,
-            abortSignal: opts.abortSignal,
+            abortSignal,
             // A control command's reply arrives marked as a status notice, which
             // the deliver path suppresses for agent runs. Keying off the host's
             // own detection keeps this true for every command, not a list.
@@ -1378,6 +1442,23 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
               emojiName: queueWaitingReaction,
               reactionsEnabled,
               logVerbose: logVerboseMessage,
+            });
+          },
+          onCancelled: () => {
+            // The gateway stopped before this queued turn started. Release the
+            // dedupe claim the message made on arrival, so a restart processes
+            // it instead of dropping it as a duplicate (#372).
+            void getDedupeStore()
+              .then((store) => store.release(dedupeKey))
+              .catch(() => undefined);
+            void auditLogger.log({
+              ts: new Date().toISOString(),
+              event: "dispatch_cancelled",
+              accountId: account.accountId,
+              direction: "inbound",
+              messageId,
+              sessionKey: maskPII(sessionKey),
+              reason: "monitor_stop",
             });
           },
         },
@@ -1625,6 +1706,24 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
       if (!matched) return;
 
       try {
+        // A replayed reaction event must not cost two API calls (resolve the
+        // user, then fetch the target message) before the normal dedupe check
+        // in `handleMessage` sees it (#372). This is a non-claiming peek, so
+        // the real claim still happens on the dispatch path.
+        const earlyKey = reactionDedupeKey(account.accountId, {
+          messageId: matched.messageId,
+          emoji: matched.emoji,
+          userId: matched.userId,
+        });
+        if ((await getDedupeStore()).has(earlyKey)) {
+          logger?.info?.("zulip reaction trigger dedupe hit", {
+            accountId: account.accountId,
+            messageId: matched.messageId,
+            emoji: matched.emoji,
+          });
+          return;
+        }
+
         // The live reaction event carries `user_id` only — there is no `user`
         // object, so no email (verified against the Zulip API). Allowlists are
         // written against emails, and `handleMessage` derives its sender from
@@ -1743,7 +1842,10 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
           reactionError,
           logVerboseMessage,
           logger,
-          handleMessage,
+          // Go through the shared dispatcher, not `handleMessage`: recovery is
+          // a third caller of the inbound path, and it must consume the
+          // per-sender rate limit like the poll and reaction paths do (#372).
+          handleMessage: processMessage,
         });
       } catch (recoveryErr) {
         logger?.error?.("zulip recovery: startup failed", {
@@ -1761,14 +1863,14 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
     }
 
     logger?.info?.("zulip monitor loop entering", { accountId: account.accountId });
-    while (!opts.abortSignal?.aborted) {
+    while (!abortSignal.aborted) {
       try {
         const result = await pollOnce({
           client,
           queueManager,
           core,
           accountId: account.accountId,
-          opts,
+          opts: { ...opts, abortSignal },
           pollBackoffMs,
           idleBackoffMs,
           idleLogState,
@@ -1795,9 +1897,9 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
     }
     logger?.info?.("zulip monitor loop exited", {
       accountId: account.accountId,
-      aborted: opts.abortSignal?.aborted,
+      aborted: abortSignal.aborted,
     });
-    void auditLogger.logMonitorStop(account.accountId, opts.abortSignal?.aborted ? "aborted" : "finished");
+    void auditLogger.logMonitorStop(account.accountId, abortSignal.aborted ? "aborted" : "finished");
 
     // Deliberately DO NOT delete the event queue on shutdown. Deleting it while
     // the persisted queue metadata (queue id + last event id) survives means the
@@ -1806,6 +1908,21 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
     // server expires idle queues by itself; keeping the id lets a fast restart
     // resume where it left off.
     // duplicate message processing after restart.
+    // Drain (bounded) before flushing: a queued turn whose dedupe key was
+    // already claimed but never ran would otherwise be lost silently (#372).
+    const drained = await sessionDispatchQueue
+      .shutdown(5_000)
+      .catch(() => ({ pending: 0, timedOut: false }));
+    if (drained.pending > 0 || drained.timedOut) {
+      void auditLogger.log({
+        ts: new Date().toISOString(),
+        event: "dispatch_shutdown_pending",
+        accountId: account.accountId,
+        direction: "inbound",
+        pending: String(drained.pending),
+        timedOut: String(drained.timedOut),
+      });
+    }
     await dedupeStore?.flush().catch(() => undefined);
     // The queue write is debounced; a graceful stop must not lose the last id.
     await queueManager.flush().catch(() => undefined);
@@ -1818,14 +1935,20 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
     throw err;
   } finally {
     stopSessionArchiveRepair?.();
+    if (monitorKey && activeMonitors.get(monitorKey) === monitorEntry) {
+      activeMonitors.delete(monitorKey);
+    }
+    resolveMonitorDone?.();
     if (activityTraceAccountId) {
-      unregisterActivityTraceManager(activityTraceAccountId);
+      // Only remove our own manager: a newer monitor for this account may
+      // already have registered its own during a takeover (#372).
+      unregisterActivityTraceManager(activityTraceAccountId, activityTraceManager);
       activityTraceAccountId = undefined;
       activityTraceManager = undefined;
     }
     logger?.info?.("zulip monitor stopped", {
       accountId: opts.accountId,
-      reason: opts.abortSignal?.aborted ? "aborted" : "finished",
+      reason: monitorEntry?.controller.signal.aborted ? "aborted" : "finished",
     });
   }
 }

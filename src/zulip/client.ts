@@ -71,11 +71,11 @@ export type ZulipMessage = {
     user_id?: number;
   }>;
   /**
-   * Internal: Override the session key for recovery dispatch.
-   * Set by recoverInterruptedMessages() to create a fresh session
-   * when the original session was lost due to gateway restart.
+   * Internal: mark a recovery dispatch so the monitor starts a fresh session
+   * (suffixed after the resolved stream/topic key) when the original session
+   * was lost due to a gateway restart. Set by recoverInterruptedMessages().
    */
-  _recoverySessionKey?: string;
+  _recoveryFreshSession?: boolean;
   /**
    * Internal: this message was synthesised from a reaction trigger (#297),
    * not received from Zulip. The message handler uses it to skip the

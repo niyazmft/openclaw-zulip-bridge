@@ -27,8 +27,8 @@ npm run build              # build:esm (tsc -p tsconfig.build.json → dist/) th
 npm run test               # node --test --experimental-strip-types --loader ./test-loader.js test/*.test.ts
 npm run check:bootstrap    # Verifies tsc is installed (skips devDeps if NODE_ENV=production)
 npm run check:smoke        # Validates built dist/ artifacts with a loader that does NOT remap .js→.ts
-npm run check:package      # Validates version sync, required fields, and npm pack integrity
-npm run check:clawscan     # ClawHub moderation-engine replica (vendored) — scans src/ + dist/ + dist-cjs/ + docs
+npm run check:package      # Validates version sync, provenance, required files and declared entrypoints (no npm pack)
+npm run check:clawscan     # ClawHub moderation-engine replica (vendored) — scans src/ + dist/ + dist-cjs/ + the root docs/manifests
 npm run check:gitleaks     # Secret detection (skips locally if gitleaks not installed; CI runs it)
 npm run check:audit        # npm audit --omit=dev --include=prod (production deps only; .npmrc sets include=dev, which defeats a bare --omit=dev)
 npm run check:compat       # Tier 1: loads the built plugin against real pinned OpenClaw hosts
@@ -160,7 +160,7 @@ Four jobs, Node 22 + pnpm 10.32.1:
 
 `compat`, `inspector` and `tier2` all `needs: zulip-bridge`, so a typecheck or unit-test failure does not first spend a host download. They are also skipped when a change touches only documentation (`*.md`, `docs/`, `LICENSE`) — `zulip-bridge` publishes a `code` output computed with a plain `git diff` (no third-party path-filter action) and the heavy jobs gate on it. `compat` and `tier2` cache `~/.npm` (where the throwaway-workspace `npm install openclaw@<version>` lands); `inspector` caches `~/.cache/plugin-inspector` (where the inspector stages the target package).
 
-**Never skip `zulip-bridge` for docs-only changes**: ClawScan scans `docs/` and `check:package` asserts that files referenced by `package.json` exist, so a README edit can legitimately fail CI.
+**Never skip `zulip-bridge` for docs-only changes**: ClawScan scans the root markdown (`README.md`, `SECURITY.md`, `AGENTS.md`, `SKILL.md`, `CHANGELOG.md`), and `check:package` asserts version sync across the README badge/SKILL/lockfiles and that files referenced by `package.json` exist, so a README edit can legitimately fail CI.
 
 **Required checks / branch rule**: the `Production Safeguard` ruleset requires `zulip-bridge` **and `inspector`**. A *skipped* job does not satisfy a required check, and GitHub reports a docs-only skip as *skipped* — which is why `inspector` deliberately has **no job-level `if:`**: it always runs and concludes success (a no-op step for docs-only changes) while only its heavy steps are gated on the `code` output. `compat` and `tier2` are still job-level-skipped for docs-only changes and are therefore **not** required — promoting either means converting it to the same always-success shape first. `inspector-latest` is schedule/dispatch-only and must never be required (it never runs on a PR).
 
@@ -180,7 +180,7 @@ The gate validates the package's declared OpenClaw entrypoints, including the bu
 `dist/` is gitignored and must be built locally. The smoke test imports from `dist/`, so `npm run build` must succeed before `check:smoke` or `check:package` can pass.
 
 - The **smoke test** (`scripts/smoke-test-dist.js`) is executed via `test/smoke-loader.js`, which **only** shims `openclaw/plugin-sdk` and deliberately does **not** redirect `.js` imports to `.ts`. This ensures the test exercises actual built artifacts in `dist/`, not source files.
-- The **package check** (`scripts/check-package.js`) verifies version sync between `package.json` and `openclaw.plugin.json`, confirms every file in `package.json` `"files"` exists, and validates that critical artifacts and metadata are included in `npm pack --dry-run` output.
+- The **package check** (`scripts/check-package.js`) verifies version sync (`package.json`, `openclaw.plugin.json`, README badge, `SKILL.md`, `package-lock.json`), provenance metadata, that every file in `package.json` `"files"` exists, and that the declared entrypoints/build artifacts are present and covered by `files`. It does **not** run `npm pack`.
 
 ### Tier 2 behaviour tests (outbound)
 
@@ -313,9 +313,8 @@ The following actions require **explicit confirmation** (`confirm: true`) to pre
 |--------|----------------------|-------------------------|-------------|
 | `delete` | ✅ `confirm: true` | ❌ No | Permanently deletes a Zulip message |
 | `channel-delete` | ✅ `confirm: true` | ✅ Yes | Deletes a Zulip stream/channel |
-| `user-deactivate` | ✅ `confirm: true` | ✅ Yes | Deactivates a Zulip user account |
-| `user-reactivate` | ✅ `confirm: true` | ✅ Yes | Reactivates a Zulip user account |
-| `org-settings-edit` | ✅ `confirm: true` | ✅ Yes | Updates organization settings |
+| `channel-create` | ✅ `confirm: true` for web-public/default flags | ✅ Yes | Creates a stream and subscribes the bot |
+| `channel-edit` | ✅ `confirm: true` for a rename or privacy/default change (description-only edits do not) | ✅ Yes | Updates a stream's name, description, or settings |
 
 ### Admin Actions Gate
 
@@ -387,7 +386,7 @@ Two consequences for this repo:
 
 ## ClawScan Replica (pre-publish security gate)
 
-`scripts/clawscan/` vendors the **exact ClawHub moderation engine** (`convex/lib/moderationEngine.ts` + `moderationReasonCodes.ts`, engine v2.4.26, commit `60b02c09`) and runs it against source + built output + docs. This is the same scanner ClawHub runs on publish, so a clean local run means a clean ClawHub scan (for the static rules).
+`scripts/clawscan/` vendors the **exact ClawHub moderation engine** (`convex/lib/moderationEngine.ts` + `moderationReasonCodes.ts`, engine v2.4.26, commit `60b02c09`) and runs it against source + built output + the root markdown/manifests (`docs/` is gitignored and not scanned). This is the same scanner ClawHub runs on publish, so a clean local run means a clean ClawHub scan (for the static rules).
 
 - **Run**: `npm run check:clawscan` (also part of `npm run check` and CI)
 - **Strict gate**: exits non-zero on any finding — a finding blocks merge/publish

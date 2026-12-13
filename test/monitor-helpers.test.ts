@@ -1,6 +1,7 @@
 import assert from "node:assert";
 import { test, describe } from "node:test";
 import {
+  combineAbortSignals,
   formatInboundFromLabel,
   isMonitoredStream,
   maskPII,
@@ -20,6 +21,42 @@ describe("isMonitoredStream", () => {
   test("accepts every stream only for the explicit wildcard", () => {
     assert.equal(isMonitoredStream("general", ["*"]), true);
     assert.equal(isMonitoredStream("general", []), false);
+  });
+
+  test("matches case-insensitively and ignores incidental whitespace", () => {
+    // Other stream comparisons (overrides, engagement, client lookup) normalize
+    // case, so the allowlist must too (#372).
+    assert.equal(isMonitoredStream("General", ["general"]), true);
+    assert.equal(isMonitoredStream("general", [" General "]), true);
+    assert.equal(isMonitoredStream("GENERAL", ["General"]), true);
+    assert.equal(isMonitoredStream("other", ["general"]), false);
+  });
+});
+
+describe("combineAbortSignals", () => {
+  test("aborts when either signal aborts (#372)", () => {
+    const host = new AbortController();
+    const internal = new AbortController();
+    const combined = combineAbortSignals(host.signal, internal.signal);
+    assert.equal(combined.aborted, false);
+    host.abort();
+    assert.equal(combined.aborted, true);
+
+    const host2 = new AbortController();
+    const internal2 = new AbortController();
+    const combined2 = combineAbortSignals(host2.signal, internal2.signal);
+    internal2.abort();
+    assert.equal(combined2.aborted, true);
+  });
+
+  test("an already-aborted input aborts the combination", () => {
+    const aborted = new AbortController();
+    aborted.abort();
+    assert.equal(combineAbortSignals(aborted.signal, new AbortController().signal).aborted, true);
+  });
+
+  test("with no signals it returns a live signal", () => {
+    assert.equal(combineAbortSignals().aborted, false);
   });
 });
 

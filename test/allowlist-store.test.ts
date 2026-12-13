@@ -53,6 +53,24 @@ test("readAllowFromStore rejects a wildcard mixed with real entries", async () =
   assert.deepEqual(result, { allowFrom: [], wildcardRejected: true });
 });
 
+test("readAllowFromStore rejects a prefixed wildcard spelling", async () => {
+  // `normalizeAllowEntry` strips `user:`/`zulip:` and `@`, so these normalize
+  // to "*". Checking the raw list let them authorize everyone (#372).
+  for (const entry of ["user:*", "zulip:*", "@*", "  *  "]) {
+    const { fileSystem } = mockFs({ [EXPECTED]: JSON.stringify({ allowFrom: [entry] }) });
+    const result = await readAllowFromStore({
+      dataDir: DATA_DIR,
+      accountId: "default",
+      fileSystem,
+    });
+    assert.deepEqual(
+      result,
+      { allowFrom: [], wildcardRejected: true },
+      `${entry} must be rejected as a wildcard`,
+    );
+  }
+});
+
 test("readAllowFromStore returns empty for a missing file", async () => {
   const { fileSystem } = mockFs({});
   const result = await readAllowFromStore({ dataDir: DATA_DIR, accountId: "default", fileSystem });

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   DEFAULT_QUEUE_CAP,
   MAX_QUEUE_CAP,
+  DispatchCancelledError,
   SessionDispatchQueue,
   resolveSessionQueueConfig,
   MAX_QUEUE_MAX_ACTIVE_SECONDS,
@@ -223,6 +224,85 @@ test("cap: a full queue never drops the message — it dispatches immediately", 
   gate.resolve();
   await Promise.all([first, waiting, overflow]);
   assert.deepEqual(starts, ["first", "overflow", "waiting"]);
+});
+
+test("cap: a per-call onCapReached overrides the instance hook (#372)", async () => {
+  const hooks = recordingHooks();
+  const queue = new SessionDispatchQueue({ config: { mode: "followup", cap: 1 }, hooks });
+  const gate = deferred();
+  const perCall: string[] = [];
+
+  const first = queue.run("s", async () => {
+    await gate.promise;
+  });
+  const waiting = queue.run("s", async () => {
+    /* waits */
+  });
+  const overflow = queue.run(
+    "s",
+    async () => {
+      /* dispatched immediately */
+    },
+    { onCapReached: ({ sessionKey, cap }) => perCall.push(`per:${sessionKey}:${cap}`) },
+  );
+
+  await tick();
+  assert.deepEqual(perCall, ["per:s:1"]);
+  assert.deepEqual(
+    hooks.events.filter((event) => event.startsWith("cap:")),
+    [],
+    "the instance hook must not fire when a per-call hook is supplied",
+  );
+
+  gate.resolve();
+  await Promise.all([first, waiting, overflow]);
+});
+
+// ── Shutdown ────────────────────────────────────────────────────────────────
+
+test("shutdown waits (bounded) for active turns and cancels queued ones (#372)", async () => {
+  const queue = new SessionDispatchQueue({ config: { mode: "followup", cap: 10 } });
+  const gate = deferred();
+  const starts: string[] = [];
+  let cancelled = 0;
+
+  const active = queue.run("s", async () => {
+    starts.push("active");
+    await gate.promise;
+  });
+  const queuedOutcome = queue
+    .run(
+      "s",
+      async () => {
+        starts.push("queued");
+      },
+      { onCancelled: () => cancelled++ },
+    )
+    .then(
+      () => "resolved" as const,
+      (err) => err,
+    );
+
+  const result = await queue.shutdown(20);
+  assert.equal(result.timedOut, true, "an active run that has not settled hits the bound");
+  assert.equal(result.pending, 1);
+  assert.equal(cancelled, 0, "a queued turn is only cancelled once its predecessor settles");
+
+  gate.resolve();
+  await active;
+  const outcome = await queuedOutcome;
+  assert.ok(outcome instanceof DispatchCancelledError, "the queued turn rejects as cancelled");
+  assert.equal(cancelled, 1);
+  assert.deepEqual(starts, ["active"], "the cancelled turn must never start");
+});
+
+test("shutdown with nothing active resolves immediately and refuses new turns", async () => {
+  const queue = new SessionDispatchQueue({ config: { mode: "followup", cap: 10 } });
+  assert.deepEqual(await queue.shutdown(20), { pending: 0, timedOut: false });
+  await assert.rejects(
+    queue.run("s", async () => undefined),
+    DispatchCancelledError,
+  );
 });
 
 test("resolveSessionQueueConfig: the stall bound defaults to 1800s and clamps (#353)", () => {

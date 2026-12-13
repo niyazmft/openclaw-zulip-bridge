@@ -12,9 +12,12 @@ import {
   isEditWindowRefused,
   DEFAULT_TRACE_MAX_RATE,
   formatTraceDuration,
+  getActivityTraceManager,
+  registerActivityTraceManager,
   renderTraceContent,
   resolveActivityTraceConfig,
   resolveTraceTiming,
+  unregisterActivityTraceManager,
   type TraceIo,
   type TraceStep,
   type TraceTarget,
@@ -716,4 +719,18 @@ test("renderTraceContent: shows a context line and honours the cap (#352)", () =
 
   const capped = renderTraceContent(state, { maxLength: 40 });
   assert.ok(capped.length <= 40);
+});
+
+test("unregister removes only the manager it owns (#372)", () => {
+  const older = new ActivityTraceManager({ io: makeIo().io, config: { traceCoalesceMs: 0 } });
+  const newer = new ActivityTraceManager({ io: makeIo().io, config: { traceCoalesceMs: 0 } });
+  registerActivityTraceManager("ownership-test", older);
+  registerActivityTraceManager("ownership-test", newer);
+
+  // A shutting-down monitor must not unregister the newer monitor's manager.
+  unregisterActivityTraceManager("ownership-test", older);
+  assert.equal(getActivityTraceManager("ownership-test"), newer);
+
+  unregisterActivityTraceManager("ownership-test", newer);
+  assert.equal(getActivityTraceManager("ownership-test"), undefined);
 });
