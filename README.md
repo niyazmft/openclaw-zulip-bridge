@@ -1,6 +1,6 @@
 # OpenClaw Zulip Bridge
 
-[![Version](https://img.shields.io/badge/version-2026.12.1-blue)](https://github.com/niyazmft/openclaw-zulip-bridge/releases)
+[![Version](https://img.shields.io/badge/version-2026.12.2-blue)](https://github.com/niyazmft/openclaw-zulip-bridge/releases)
 [![OpenClaw](https://img.shields.io/badge/OpenClaw-%3E%3D2026.7.1-green)](https://openclaw.ai)
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-brightgreen)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-10.32.1-orange)](https://pnpm.io)
@@ -346,6 +346,11 @@ and it is wrapped in a 2s timeout so a retrying API call cannot stall a reply.
 **Streams/topics only.** This applies to stream messages: DMs keep their per-user session continuity
 and strict isolation, so harvesting them would add privacy surface for little gain. The block is
 appended to the agent-facing prompt only; commands are unaffected.
+
+**Authorised senders only.** History is other people's text, so the block includes a message only
+when its sender could interact with the agent — the stream allowlist (or the DM-list fallback), or
+the bot itself; with `groupPolicy: "open"` everyone qualifies. Unauthorised chatter stays visible in
+Zulip but never becomes part of the agent's prompt.
 
 ## Actionable Refs
 

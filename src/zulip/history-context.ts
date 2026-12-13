@@ -150,6 +150,13 @@ export function formatHistoryContext(params: {
   config: HistoryContextConfig;
   currentMessageId?: string;
   nowMs?: number;
+  /**
+   * Only include messages from senders allowed to interact with the agent.
+   * History is conversation data from other people; a sender the stream
+   * allowlist does not authorise should not have their text injected into the
+   * prompt (#406 scanner finding).
+   */
+  isTrustedSender?: (message: ZulipMessage) => boolean;
 }): string | undefined {
   const { messages, config } = params;
   const nowMs = params.nowMs ?? Date.now();
@@ -158,6 +165,7 @@ export function formatHistoryContext(params: {
   const candidates: ZulipMessage[] = [];
   for (const message of messages) {
     if (params.currentMessageId && String(message.id) === String(params.currentMessageId)) continue;
+    if (params.isTrustedSender && !params.isTrustedSender(message)) continue;
     if (message.timestamp) {
       const timestampMs = message.timestamp * 1000;
       if (timestampMs < oldestAllowedMs) continue;
@@ -249,6 +257,7 @@ export async function harvestTopicHistory(params: {
   nowMs?: number;
   timeoutMs?: number;
   log?: (message: string) => void;
+  isTrustedSender?: (message: ZulipMessage) => boolean;
   /** Injected for tests. */
   fetchMessages?: (
     client: ZulipClient,
@@ -280,6 +289,7 @@ export async function harvestTopicHistory(params: {
       config,
       currentMessageId: params.currentMessageId,
       nowMs: params.nowMs,
+      isTrustedSender: params.isTrustedSender,
     });
     if (!text) {
       return { chars: 0, messages: 0, outcome: "empty" };

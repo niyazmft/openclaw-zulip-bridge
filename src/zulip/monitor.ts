@@ -1089,6 +1089,22 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
           topic,
           config: historyContextConfig,
           currentMessageId: messageId,
+          // Only history from senders this stream allowlist actually
+          // authorises (plus the bot) reaches the prompt; an open group
+          // policy means everyone. Untrusted chatter is still visible in
+          // Zulip, but it does not become agent instructions (#406).
+          isTrustedSender: (historyMessage) => {
+            const historyEmail = (historyMessage.sender_email ?? "").trim();
+            const historyId = String(historyMessage.sender_id ?? "");
+            if (!historyEmail && !historyId) return false;
+            if (historyEmail === botEmail || historyId === botUserId) return true;
+            if (groupPolicy === "open") return true;
+            return isSenderAllowed({
+              senderId: historyEmail || historyId,
+              senderIds: [historyEmail, historyId].filter(Boolean),
+              allowFrom: effectiveGroupAllowFrom,
+            });
+          },
           log: (harvestLog) =>
             logger?.info?.(harvestLog, {
               accountId: account.accountId,
