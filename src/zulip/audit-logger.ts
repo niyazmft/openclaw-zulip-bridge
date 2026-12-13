@@ -29,6 +29,14 @@ export class AuditLogger {
   private logPath: string;
   private writeQueue: Promise<void> = Promise.resolve();
   private onError?: (error: unknown) => void;
+  /** Set after the first successful mkdir; avoids one syscall per event line. */
+  private dirReady = false;
+  /**
+   * Bytes appended since the last size check. Rotation only needs a stat when
+   * the active file could have crossed the limit, not for every event (#372).
+   */
+  private bytesSinceCheck = 0;
+  private checkedSize = false;
 
   constructor(
     baseDir: string,
@@ -55,7 +63,9 @@ export class AuditLogger {
    * Ensure the log directory exists.
    */
   private async ensureDir(): Promise<void> {
+    if (this.dirReady) return;
     await fsPromises.mkdir(this.logDir, { recursive: true });
+    this.dirReady = true;
   }
 
   /**
@@ -107,9 +117,18 @@ export class AuditLogger {
     this.writeQueue = this.writeQueue.then(async () => {
       try {
         await this.ensureDir();
-        await this.rotateIfNeeded();
         const line = JSON.stringify(event) + "\n";
+        const lineBytes = Buffer.byteLength(line, "utf-8");
+        // Check the real size on the first write (the file may already be over
+        // the limit from a previous process) and whenever the bytes written
+        // since the last check could have crossed it.
+        if (!this.checkedSize || this.bytesSinceCheck + lineBytes >= MAX_FILE_SIZE) {
+          await this.rotateIfNeeded();
+          this.checkedSize = true;
+          this.bytesSinceCheck = 0;
+        }
         await fsPromises.appendFile(this.logPath, line, "utf-8");
+        this.bytesSinceCheck += lineBytes;
       } catch (err) {
         // Audit logging is best-effort, but a silently dead audit trail is its
         // own security problem (this is how the Android "no /tmp" bug stayed

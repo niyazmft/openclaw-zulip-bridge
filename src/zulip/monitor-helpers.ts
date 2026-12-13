@@ -146,9 +146,47 @@ export function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** Return whether a stream event is inside the account's configured allowlist. */
+/**
+ * Combine the host's abort signal with an internal one.
+ *
+ * `AbortSignal.any` exists on Node 20+, but the fallback keeps this working on
+ * an embedded runtime and is trivially testable.
+ */
+export function combineAbortSignals(
+  ...signals: Array<AbortSignal | undefined>
+): AbortSignal {
+  const usable = signals.filter((signal): signal is AbortSignal => Boolean(signal));
+  if (usable.length === 0) return new AbortController().signal;
+  if (usable.length === 1) return usable[0];
+  if (typeof (AbortSignal as unknown as { any?: unknown }).any === "function") {
+    return (AbortSignal as unknown as { any: (list: AbortSignal[]) => AbortSignal }).any(usable);
+  }
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  for (const signal of usable) {
+    if (signal.aborted) {
+      controller.abort();
+      break;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+  return controller.signal;
+}
+
+/**
+ * Return whether a stream event is inside the account's configured allowlist.
+ *
+ * Zulip stream names are matched case-insensitively (as
+ * `resolveStreamChatmode` and the client's stream lookup already do), and a
+ * config list can pick up incidental whitespace. Matching the raw strings made
+ * `#General` fall outside a `streams: ["general"]` allowlist.
+ */
 export function isMonitoredStream(streamName: string, streams: string[]): boolean {
-  return streams.includes("*") || streams.includes(streamName);
+  const target = String(streamName ?? "").trim().toLowerCase();
+  return streams.some((entry) => {
+    const value = String(entry ?? "").trim().toLowerCase();
+    return value === "*" || value === target;
+  });
 }
 
 /**

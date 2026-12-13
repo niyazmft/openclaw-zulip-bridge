@@ -124,6 +124,30 @@ export class ZulipDedupeStore {
     return false;
   }
 
+  /**
+   * Non-mutating duplicate check. Lets a caller short-circuit expensive work
+   * (the reaction path resolves a user and a message over the API before the
+   * normal dedupe check) without claiming the key, so the real claim still
+   * happens on the path that dispatches.
+   */
+  has(key: string, now = Date.now()): boolean {
+    if (!key) return false;
+    const seen = this.cache.get(key);
+    return seen !== undefined && (this.ttlMs <= 0 || now - seen < this.ttlMs);
+  }
+
+  /**
+   * Forget a key that was claimed but never turned into a run (a queued turn
+   * cancelled at shutdown, #372). Persisted on the normal debounce so a restart
+   * can process the message again instead of dropping it as a duplicate.
+   */
+  release(key: string): void {
+    if (!key) return;
+    if (this.cache.delete(key)) {
+      this.scheduleSave();
+    }
+  }
+
   private touch(key: string, now: number) {
     this.cache.delete(key);
     this.cache.set(key, now);

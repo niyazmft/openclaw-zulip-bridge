@@ -1,6 +1,50 @@
 type ZulipChannelConfigUiHint = { label?: string; help?: string };
 
 export const zulipChannelConfigUiHints = {
+  name: {
+    label: "Account name",
+    help: "Optional display name for this Zulip account in the host UI.",
+  },
+  enabled: {
+    label: "Enabled",
+    help: "Whether this Zulip account is enabled. Disabling it stops the monitor without deleting its config.",
+  },
+  capabilities: {
+    label: "Channel capabilities",
+    help: "Optional capability overrides for this account (advanced; usually left unset).",
+  },
+  markdown: {
+    label: "Markdown settings",
+    help: "Optional markdown rendering overrides for outbound Zulip messages.",
+  },
+  streaming: {
+    label: "Streaming replies",
+    help: "Stream partial replies when the host supports it. Zulip edits are ~600ms round-trips, so leave this off unless the extra round-trips are acceptable.",
+  },
+  mediaMaxMb: {
+    label: "Max media size (MB)",
+    help: "Maximum size of a local file or downloaded attachment. Default: 5.",
+  },
+  reactions: {
+    label: "Reaction settings",
+    help: "Emoji used for status reactions: onStart (eyes), onSuccess (check), onError (warning), onQueued (hourglass), onClear.",
+  },
+  textChunkLimit: {
+    label: "Text chunk limit",
+    help: "Maximum characters per outbound message chunk. Default: 4000.",
+  },
+  chunkMode: {
+    label: "Chunk mode",
+    help: "How long replies are split across messages.",
+  },
+  blockStreamingCoalesce: {
+    label: "Block streaming coalescing",
+    help: "Merge streamed reply blocks into fewer message edits.",
+  },
+  enableAdminActions: {
+    label: "Enable admin actions",
+    help: "Allow stream create/edit/delete and other admin actions. Requires a Zulip admin bot; keep off unless needed. Default: off.",
+  },
   "": {
     label: "Zulip",
     help: "Zulip channel provider configuration for bot auth, DM/group access policy, stream monitoring, and reply behavior.",

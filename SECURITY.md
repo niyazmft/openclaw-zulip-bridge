@@ -60,10 +60,10 @@ The plugin reads the following data from the local filesystem:
 
 | Data | Path | Purpose | Configurable |
 |---|---|---|---|
-| Session files | `~/.openclaw/sessions/` | Recovery of interrupted messages after gateway restart | `enableSessionRecovery` (default: `false`) |
-| Allowlist store | `{dataDir}/credentials/zulip-{accountId}-allowFrom.json` | Cached DM allowlist from pairing store. Only this path is read (no `~/.openclaw` or `/tmp` fallbacks); a `"*"` entry is ignored | N/A (read-only, 30s TTL cache) |
-| Deduplication store | `{dataDir}/zulip-dedupe-{accountId}.json` | Prevents duplicate message processing | N/A (internal) |
-| Queue state | `{dataDir}/zulip-queue-{accountId}.json` | Persists Zulip event queue ID across restarts | N/A (internal) |
+| Allowlist store | `{dataDir}/credentials/zulip-{accountId}-allowFrom.json` | Cached DM allowlist from pairing store. Only this path is read (no `~/.openclaw` or `/tmp` fallbacks); a `"*"` entry — including a prefixed spelling such as `user:*` — is ignored | N/A (read-only, 30s TTL cache) |
+| Deduplication store | `{dataDir}/zulip_dedupe_{accountId}.json` | Prevents duplicate message processing | N/A (internal) |
+| Queue state | `{dataDir}/zulip_queue_{accountId}.json` | Persists Zulip event queue ID across restarts | N/A (internal) |
+| Activity-trace state | `{dataDir}/zulip_traces_{accountId}.json` | Collapses a trace left mid-run by a previous process | N/A (internal) |
 
 **Writes.** The plugin normally only reads this state. On a host where a one-time probe shows hard links are unavailable (Android/Termux), `sessionArchiveRepair` is active by default and the plugin additionally **writes** to the host's session database `{dataDir}/agents/{agentId}/agent/openclaw-agent.sqlite`: it publishes a `session_transcript_archives` row that the host itself cannot publish, by writing the stored blob to `{dataDir}/agents/{agentId}/sessions/` and setting that row's `published_at`. It only ever touches rows the host already marked deleted, only when the blob's sha256 matches the recorded `archive_sha256`, and never overwrites a file whose content differs. Set `sessionArchiveRepair: false` to disable it.
 
@@ -94,7 +94,7 @@ When the monitor is running, security-relevant events are written to a persisten
 - **Location**: `{dataDir}/audit/{accountId}.audit.log`
 - **Format**: JSON lines (one event per line)
 - **Rotation**: Log files are rotated at 1MB; the last 3 rotated files are retained
-- **Events logged**: monitor start/stop and rate limit exceeded. The `logAuthFailure`/`logRecoveryAttempt` helpers exist but are not currently called, so `auth_failure`/`recovery_attempt` events are **not** emitted today
+- **Events logged**: monitor lifecycle (`monitor_start`, `monitor_stop`), every inbound dispatch (`dispatch_turn`, `inbound_dropped` with its reason, `dispatch_failed`, `dispatch_cancelled`, `dispatch_shutdown_pending`), outbound delivery outcomes (`deliver_payload`, `deliver_skipped`, `deliver_fallback`, `deliver_partial`, `deliver_empty`, `outbound_send`), queue transitions (`message_queued`, `message_dequeued`), reaction triggers (`reaction_trigger`, `reaction_trigger_subscription_gap`), trace recovery (`activity_trace_recovered`, `activity_trace_recovery_failed`), rate limiting (`rate_limit_exceeded`), and security refusals (`secret_leak_blocked`, `memory_leak_blocked`, `media_upload_blocked`). The `logAuthFailure`/`logRecoveryAttempt` helpers exist but are not called, so `auth_failure`/`recovery_attempt` are **not** emitted
 - **Write failures are surfaced**: if the audit log cannot be written (for example on a host without a persistent data dir), the plugin emits a warning instead of silently dropping the event
 
 ### Rate Limiting

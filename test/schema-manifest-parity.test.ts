@@ -102,3 +102,33 @@ test("every UI hint refers to a key that exists", () => {
     );
   }
 });
+
+test("every runtime account key has a manifest UI hint", () => {
+  // The reverse direction used to go unchecked, so a growing schema quietly
+  // lost its cold-path labels (21 keys at the last audit, #372).
+  const hints = JSON.parse(read("openclaw.plugin.json")).channelConfigs.zulip.uiHints ?? {};
+  const missing = runtimeSchemaKeys().filter((key) => !(key in hints));
+  assert.deepEqual(missing, [], `openclaw.plugin.json uiHints is missing: ${missing.join(", ")}`);
+});
+
+test("the runtime UI hints cover the same keys as the manifest", () => {
+  const source = read("src/config-ui-hints.ts");
+  const start = source.indexOf("export const zulipChannelConfigUiHints = {");
+  const end = source.indexOf("} satisfies", start);
+  assert.ok(start >= 0 && end > start, "could not locate zulipChannelConfigUiHints");
+  const runtimeHintKeys = [
+    ...source.slice(start, end).matchAll(/^\s{2}([A-Za-z_][A-Za-z0-9_]*|""):\s*\{/gm),
+  ]
+    .map((match) => match[1].replace(/^""$/, ""))
+    .filter(Boolean);
+  const schemaKeys = runtimeSchemaKeys();
+  const unknown = runtimeHintKeys.filter((key) => !schemaKeys.includes(key));
+  assert.deepEqual(unknown, [], `config-ui-hints documents unknown keys: ${unknown.join(", ")}`);
+  const manifestHints = JSON.parse(read("openclaw.plugin.json")).channelConfigs.zulip.uiHints ?? {};
+  const missing = runtimeHintKeys.filter((key) => !(key in manifestHints));
+  assert.deepEqual(
+    missing,
+    [],
+    `openclaw.plugin.json uiHints is missing runtime hints: ${missing.join(", ")}`,
+  );
+});

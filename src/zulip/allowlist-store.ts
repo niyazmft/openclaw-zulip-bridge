@@ -36,11 +36,15 @@ export async function readAllowFromStore(params: {
     const raw = String(await readFile(allowPath, "utf8"));
     const parsed = JSON.parse(raw) as { allowFrom?: unknown } | null;
     const list = Array.isArray(parsed?.allowFrom) ? parsed.allowFrom : [];
-    const hasWildcard = list.some((entry) => String(entry).trim() === "*");
-    if (hasWildcard) {
+    // Normalize **before** the wildcard check: `normalizeAllowEntry` strips a
+    // `user:`/`zulip:` prefix and a leading `@`, so an entry like `user:*` or
+    // `@*` becomes `*`. Checking the raw list let those spellings through and
+    // then treat everyone as allowed.
+    const normalized = normalizeAllowList(list);
+    if (normalized.includes("*")) {
       return { allowFrom: [], wildcardRejected: true };
     }
-    return { allowFrom: normalizeAllowList(list), wildcardRejected: false };
+    return { allowFrom: normalized, wildcardRejected: false };
   } catch {
     return { allowFrom: [], wildcardRejected: false };
   }

@@ -1063,9 +1063,21 @@ export function findActivityTrace(
   return undefined;
 }
 
-export function unregisterActivityTraceManager(accountId?: string): void {
+/**
+ * Remove the manager for an account.
+ *
+ * When `manager` is supplied, only that instance is stopped and removed. A
+ * monitor that is shutting down can otherwise unregister the manager a newer
+ * monitor for the same account has just registered (#372).
+ */
+export function unregisterActivityTraceManager(
+  accountId?: string,
+  manager?: ActivityTraceManager,
+): void {
   const key = accountId ?? DEFAULT_ACCOUNT_ID;
-  managers.get(key)?.stop();
+  const current = managers.get(key);
+  if (manager && current !== manager) return;
+  current?.stop();
   managers.delete(key);
 }
 

@@ -241,6 +241,60 @@ test("monitor source: startup work is deferred and footprint is logged (#287)", 
   assert.equal(source.includes("zulip monitor footprint"), true);
 });
 
+test("monitor source: low-priority audit fixes stay wired (#372)", async () => {
+  const source = await fs.readFile(monitorPath, "utf8");
+
+  assert.ok(
+    source.includes("handleMessage: processMessage"),
+    "recovery must dispatch through the shared rate-limited path",
+  );
+  assert.ok(
+    source.includes(":recovery:${Date.now()}"),
+    "a recovered turn must get a fresh suffix on its resolved session key",
+  );
+  assert.equal(
+    source.includes("_recoverySessionKey"),
+    false,
+    "the recovery path must not hardcode a DM-shaped session key",
+  );
+
+  const emptyBody = source.indexOf('auditInboundDrop("empty-body"');
+  const download = source.indexOf("const { mediaPaths, mediaTypes, mediaUrls } = await downloadAttachments");
+  assert.ok(emptyBody >= 0 && download > emptyBody, "attachments are downloaded after the empty-body gate");
+
+  assert.ok(source.includes("store.release(dedupeKey)"), "a cancelled queued turn releases its dedupe claim");
+  assert.ok(source.includes("dispatch_shutdown_pending"), "shutdown reports undrained turns");
+});
+
+test("actions-send source: the action path applies table conversion and refs (#372)", async () => {
+  const source = await fs.readFile(path.resolve(process.cwd(), "src/actions-send.ts"), "utf8");
+  assert.ok(source.includes("convertMarkdownTables(fullContent"), "table conversion must run on the action path");
+  assert.ok(source.includes("renderZulipRefs(fullContent"), "refs rendering must run on the action path");
+  assert.ok(source.includes("renderRefs = resolved.config.renderRefs === true"));
+});
+
+test("monitor source: a replayed reaction is deduped before the API calls (#372)", async () => {
+  const source = await fs.readFile(monitorPath, "utf8");
+  const peek = source.indexOf("const earlyKey = reactionDedupeKey");
+  const resolveUser = source.indexOf("await fetchZulipUser(client, resolved.userId)");
+  assert.ok(peek >= 0 && resolveUser > peek, "the dedupe peek must precede user resolution");
+  assert.ok(source.includes("(await getDedupeStore()).has(earlyKey)"));
+});
+
+test("monitor source: the system event carries no user text and ownership is enforced (#372)", async () => {
+  const source = await fs.readFile(monitorPath, "utf8");
+  const event = source.slice(
+    source.indexOf("core.system.enqueueSystemEvent("),
+    source.indexOf("const timestamp =", source.indexOf("core.system.enqueueSystemEvent(")),
+  );
+  assert.ok(event.length > 0, "system event call not found");
+  assert.equal(event.includes("preview"), false, "the body preview must not be a system event");
+  assert.equal(event.includes("senderName"), false, "the display name must not be a system event");
+  assert.ok(event.includes("received"), "the event is a fixed notification");
+  assert.ok(source.includes("activeMonitors.set(monitorKey"), "a duplicate start must take ownership");
+  assert.ok(source.includes("previousMonitor.controller.abort()"), "the previous monitor is aborted");
+});
+
 test("monitor source: traceMaxContent reaches the trace manager (#382)", async () => {
   const source = await fs.readFile(monitorPath, "utf8");
   assert.equal(
