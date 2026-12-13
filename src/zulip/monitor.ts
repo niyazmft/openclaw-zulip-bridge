@@ -50,7 +50,7 @@ import {
   SOFT_GATE_MARKER,
 } from "./policy.js";
 import { resolveStreamChatmode, resolveStreamOverrides } from "./stream-overrides.js";
-import { resolveDmRecipients } from "./dm-recipients.js";
+import { resolveDmConversationId, resolveDmRecipients } from "./dm-recipients.js";
 import {
   resolveEngagementConfig,
   TopicEngagementStore,
@@ -646,6 +646,12 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
       const chatType = isDM ? "direct" : "channel";
 
       let channelId = isDM ? senderId : streamId;
+      // A group DM is one conversation: key its session by the participant
+      // set, not by whoever spoke last, so the same person in two different
+      // group DMs does not share one agent session (#405).
+      const dmConversationId = isDM
+        ? resolveDmConversationId(message, account.email, senderId)
+        : "";
 
       const rawText = stripHtmlToText(message.content ?? "");
       const oncharResult = stripOncharPrefix(rawText, oncharPrefixes);
@@ -987,13 +993,15 @@ export async function monitorZulipProvider(opts: MonitorZulipOpts = {}): Promise
         teamId: undefined,
         peer: {
           kind,
-          id: kind === "dm" ? senderId : channelId,
+          id: kind === "dm" ? dmConversationId : channelId,
         },
       });
 
       // inbound turns so one long/broken conversation cannot bloat context for
       // every future message in the same DM. Streams and topics keep stable keys.
-      let baseSessionKey = route.sessionKey ?? `zulip:${account.accountId}:${channelId}`;
+      let baseSessionKey =
+        route.sessionKey ??
+        `zulip:${account.accountId}:${isDM ? dmConversationId : channelId}`;
       if (isDM) {
         const turnLimit = account.dmSessionTurnLimit ?? 20;
         if (turnLimit > 0) {

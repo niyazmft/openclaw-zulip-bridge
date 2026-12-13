@@ -72,6 +72,55 @@ function resolveFilename(url: string, contentDisposition?: string | null): strin
 /** Request budget for an inbound upload download (matches the sibling's 30s). */
 const DOWNLOAD_TIMEOUT_MS = 30_000;
 
+/**
+ * Read a response body with a hard byte cap.
+ *
+ * A `Content-Length` check is not enough: a chunked response (or a lying
+ * header) otherwise buffers the whole body before the post-hoc size test
+ * (#405). The reader stops at the cap and cancels the rest of the stream.
+ */
+async function readBodyWithCap(res: Response, maxBytes: number): Promise<Buffer> {
+  const body = res.body;
+  if (!body) {
+    const buffer = Buffer.from(await res.arrayBuffer());
+    if (buffer.length > maxBytes) {
+      throw new Error(`Zulip upload exceeds max size (${buffer.length} > ${maxBytes})`);
+    }
+    return buffer;
+  }
+  const reader = body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(`Zulip upload exceeds max size (> ${maxBytes})`);
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } catch (err) {
+    const name = (err as Error)?.name;
+    if (name === "TimeoutError" || name === "AbortError") {
+      throw new Error(
+        `Zulip upload download timed out after ${DOWNLOAD_TIMEOUT_MS}ms`,
+      );
+    }
+    throw err;
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Already released/cancelled.
+    }
+  }
+  return Buffer.concat(chunks, total);
+}
+
 export async function downloadZulipUpload(
   url: string,
   baseUrl: string,
@@ -121,10 +170,10 @@ export async function downloadZulipUpload(
       throw new Error(`Zulip upload exceeds max size (${length} > ${maxBytes})`);
     }
   }
-  const buffer = Buffer.from(await res.arrayBuffer());
-  if (buffer.length > maxBytes) {
-    throw new Error(`Zulip upload exceeds max size (${buffer.length} > ${maxBytes})`);
-  }
+  // Stream the body and stop at the cap. `arrayBuffer()` buffered the whole
+  // response before the size check, so a chunked response without a usable
+  // Content-Length could allocate far past `maxBytes` (#405 finding).
+  const buffer = await readBodyWithCap(res, maxBytes);
   const contentType = res.headers.get("content-type") ?? "application/octet-stream";
   const filename = resolveFilename(url, res.headers.get("content-disposition"));
   return { buffer, contentType, filename };

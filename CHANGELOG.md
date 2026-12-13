@@ -12,6 +12,11 @@ and this project adheres to [Calendar Versioning](https://calver.org/) in the fo
 - Additional stream filtering options
 - Enhanced error recovery
 
+## [2026.12.1] - 2026-12-13
+
+### Fixed
+- **Three findings from ClawHub's new AI scanner (#405)**: (1) a group DM's session was keyed by whichever member spoke, so one person in two different group DMs shared one agent session — it is now keyed by the sorted participant set, while a 1:1 DM keeps the sender as its key; (2) `upload-file` called `sendMessageZulip` without the resolved `accountId`, so in a multi-account deployment the upload and the message could use different realms (and the audit line named the wrong account) — the id is now passed through; (3) an inbound upload download buffered the whole body with `arrayBuffer()` before the size check, so a chunked response without a usable `Content-Length` could allocate far past `mediaMaxMb` — the body is now streamed and cancelled at the cap.
+
 ## [2026.12.0] - 2026-12-13
 
 ### Fixed
