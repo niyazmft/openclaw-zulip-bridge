@@ -43,3 +43,24 @@ export function resolveDmRecipients(
   }
   return out;
 }
+
+/**
+ * Stable identity for a direct-message *conversation* (#405).
+ *
+ * Session routing used the sender alone, so one person in two different group
+ * DMs shared a single agent session: context from one group could shape the
+ * reply in the other. Keying by the full participant set (sorted, lowercased,
+ * bot excluded) gives each conversation its own session while leaving a 1:1 DM
+ * keyed by the one other participant — the same key it had before.
+ */
+export function resolveDmConversationId(
+  message: DmRecipientSource,
+  selfEmail?: string | null,
+  fallback = "",
+): string {
+  const recipients = resolveDmRecipients(message, selfEmail)
+    .map((value) => value.trim().toLowerCase())
+    .filter(Boolean)
+    .sort();
+  return recipients.length > 0 ? recipients.join(",") : fallback;
+}

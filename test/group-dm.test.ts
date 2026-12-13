@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { resolveDmRecipients } from "../src/zulip/dm-recipients.ts";
+import {
+  resolveDmConversationId,
+  resolveDmRecipients,
+} from "../src/zulip/dm-recipients.ts";
 import { sendMessageZulip } from "../src/zulip/send.ts";
 import { clearZulipRuntime, setZulipRuntime } from "../src/runtime.ts";
 
@@ -39,6 +42,29 @@ test("resolveDmRecipients accepts the comma-separated id form", () => {
   assert.deepEqual(
     resolveDmRecipients({ display_recipient: "22,33,44" }, "11"),
     ["22", "33", "44"],
+  );
+});
+
+test("resolveDmConversationId is stable for one group and differs between groups", () => {
+  const bot = "bot@example.com";
+  const conversation = (emails: string[]) => ({
+    display_recipient: [{ email: bot }, ...emails.map((email) => ({ email }))],
+  });
+
+  // Same participant set, different order/payload → one session.
+  const ab = resolveDmConversationId(conversation(["alice@example.com", "bob@example.com"]), bot);
+  const ba = resolveDmConversationId(conversation(["bob@example.com", "alice@example.com"]), bot);
+  assert.equal(ab, ba);
+  assert.equal(ab, "alice@example.com,bob@example.com");
+
+  // The same person in a different group must not share that session.
+  const ac = resolveDmConversationId(conversation(["alice@example.com", "carol@example.com"]), bot);
+  assert.notEqual(ab, ac);
+
+  // A 1:1 DM keeps the sender as the key, so existing DM sessions stay stable.
+  assert.equal(
+    resolveDmConversationId(conversation(["alice@example.com"]), bot, "fallback"),
+    "alice@example.com",
   );
 });
 

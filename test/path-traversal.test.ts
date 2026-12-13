@@ -85,3 +85,60 @@ describe("Zulip upload download redirects", () => {
     }
   });
 });
+
+// ── #405: the download cap is enforced while streaming ─────────────────────
+describe("Zulip upload download size cap", () => {
+  test("downloadZulipUpload stops a chunked body at the cap", async () => {
+    const mockUrl = "https://zulip.example.com/user_uploads/1/abc/big.bin";
+    const mockBaseUrl = "https://zulip.example.com";
+    const originalFetch = global.fetch;
+    let emitted = 0;
+    // @ts-ignore
+    global.fetch = async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            for (let i = 0; i < 4; i += 1) {
+              emitted += 8;
+              controller.enqueue(new Uint8Array(8));
+            }
+            controller.close();
+          },
+        }),
+        { headers: { "content-type": "application/octet-stream" } },
+      );
+    try {
+      await assert.rejects(
+        downloadZulipUpload(mockUrl, mockBaseUrl, "auth", 16),
+        /exceeds max size/,
+      );
+      assert.ok(emitted >= 24, "the stream was longer than the cap");
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
+  test("downloadZulipUpload reads a streamed body under the cap", async () => {
+    const mockUrl = "https://zulip.example.com/user_uploads/1/abc/ok.bin";
+    const mockBaseUrl = "https://zulip.example.com";
+    const originalFetch = global.fetch;
+    // @ts-ignore
+    global.fetch = async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new Uint8Array([1, 2, 3]));
+            controller.enqueue(new Uint8Array([4, 5]));
+            controller.close();
+          },
+        }),
+        { headers: { "content-type": "application/octet-stream" } },
+      );
+    try {
+      const result = await downloadZulipUpload(mockUrl, mockBaseUrl, "auth", 16);
+      assert.deepEqual([...result.buffer], [1, 2, 3, 4, 5]);
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+});

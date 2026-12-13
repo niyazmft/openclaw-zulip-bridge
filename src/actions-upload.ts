@@ -178,7 +178,11 @@ export async function handleUploadFileAction(
     }
   }
 
-  const sendResult = await sendMessageZulip(to, caption, { mediaUrl: url });
+  // Keep the send on the account this action resolved: without `accountId`,
+  // `sendMessageZulip` falls back to the default account, so in a multi-account
+  // deployment the upload and the message could use different realms (and the
+  // audit line would name an account that did not send) (#405).
+  const sendResult = await sendMessageZulip(to, caption, { mediaUrl: url, accountId });
   // The upload action posts a message too, so it belongs in the same outbound trail
   // as the other send paths (#326, cause 2).
   auditOutboundSend({
