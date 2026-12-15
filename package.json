@@ -81,6 +81,7 @@
     "openclaw.plugin.json",
     "SKILL.md",
     "README.md",
+    "assets/",
     "LICENSE",
     "CONTRIBUTING.md",
     "SECURITY.md",
