@@ -71,11 +71,7 @@ When setup is finished you have, in any stream the bot can see and in DMs:
 
 ## How it fits together
 
-```
-your team ──► Zulip server ──► OpenClaw gateway on your computer ──► your model provider
-                    ▲                         │
-                    └──── bot account ────────┘
-```
+![Where the bot runs: your team, your Zulip server, your computer running OpenClaw, and the AI model provider](assets/how-it-runs.svg)
 
 People talk in Zulip; OpenClaw answers from your computer, and asks the AI model you configured
 when it needs one. Nothing has to run on Zulip's servers.
@@ -926,7 +922,15 @@ the rest — see [AGENTS.md#troubleshooting](AGENTS.md#troubleshooting).
 
 ## Related
 
-- [zulip-hermes-integration](https://github.com/niyazmft/zulip-hermes-integration) — the Hermes (Python) sibling adapter in the same Zulip agent family
+**Part of a single Zulip adapter family for open-source AI agents.** This repo is the
+**OpenClaw** adapter (TypeScript); its sibling,
+[`zulip-hermes-integration`](https://github.com/niyazmft/zulip-hermes-integration), does the same
+thing for the **Hermes (Nous Research)** agent (Python). Same thesis, two runtimes: bring a
+self-hosted AI agent into threaded, topic-first Zulip chat as a full teammate — sovereign, no
+chat-vendor lock-in. The pattern Slack and Block's Buzz are racing to productize, delivered
+**open source** and **self-hosted**.
+
+- [OpenClaw documentation](https://openclaw.ai)
 - [Zulip API documentation](https://zulip.com/api/)
 
 ## License
